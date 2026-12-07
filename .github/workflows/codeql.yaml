@@ -1,0 +1,23 @@
+name: 🛡️ CodeQL
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "main"
+  pull_request:
+  schedule:
+    - cron: "0 9 * * 2"
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+permissions: {}
+jobs:
+  analyze:
+    name: 🛡️ Analyze
+    uses: tox-dev/github-workflows/.github/workflows/codeql.yaml@b34c57a8a06e7b043c2ddd0b6b7a8a778d7aa8f7 # 6.8.5
+    permissions:
+      contents: read
+      security-events: write
+    with:
+      languages: '["actions","python"]'
+      paths-ignore: '["docs","scripts/check_distribution_manpage.py","scripts/generate_man.py","scripts/list_test_packages.py","scripts/release.py","scripts/test_packages_support.py","scripts/update_package_cache.py","testdata","tests"]'

@@ -1,48 +1,30 @@
-name: Pre-release
+name: 🏷️ Pre-release
 on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version bump type"
+        description: Version bump type
         required: true
         type: choice
-        options:
-          - auto
-          - major
-          - minor
-          - patch
+        options: [auto, major, minor, patch]
         default: auto
-env:
-  default-python: "3.15"
+  workflow_call:
+    inputs:
+      dry-run:
+        description: Assemble the release without pushing, for the pull request gate
+        type: boolean
+        required: true
+permissions: {}
 jobs:
-  pre-release:
-    runs-on: ubuntu-26.04
-    environment: release
-    permissions: {}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.GH_RELEASE_TOKEN }}
-          persist-credentials: false
-      - name: Set up Python ${{ env.default-python }}
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
-        env:
-          UV_VENV_SEED: "true"
-        with:
-          enable-cache: false
-          activate-environment: true
-          python-version: ${{ env.default-python }}
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install GitPython packaging towncrier pre-commit
-      - name: Configure git identity
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-      - name: Generate changelog, commit, tag, and push
-        run: python scripts/release.py --version "${{ inputs.bump }}"
-        env:
-          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+  prepare:
+    name: 🏷️ Prepare Towncrier release
+    uses: tox-dev/github-workflows/.github/workflows/prepare-towncrier-release.yaml@b34c57a8a06e7b043c2ddd0b6b7a8a778d7aa8f7 # 6.8.5
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      bump: ${{ inputs.bump || 'auto' }}
+      dry-run: ${{ inputs.dry-run == true }}
+      annotated: true
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

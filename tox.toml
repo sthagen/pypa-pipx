@@ -8,6 +8,7 @@ env_list = [
   "3.15t",
   "docs",
   "lint",
+  "pkg_meta",
   "man",
   "type",
 ]
@@ -18,8 +19,10 @@ description = "run tests with {env_name}"
 default_base_python = [ "3.15" ]
 package = "wheel"
 dependency_groups = [ "test" ]
-pass_env = [ "PIPX_TEST_JUPYTER_PYTHON" ]
+pass_env = [ "PYTEST_ADDOPTS" ]
 set_env.COVERAGE_FILE = "{work_dir}{/}.coverage.{env_name}"
+# A cold shared pip install can exceed 10 seconds on Linux runners. Keep the per-test limit for hung subprocesses.
+set_env.PYTEST_TIMEOUT = { replace = "if", condition = "factor.win32 or factor.darwin", then = "60", else = "30" }
 commands = [
   [
     "pytest",
@@ -30,7 +33,7 @@ commands = [
       "-n",
       "auto",
       "--dist",
-      "loadfile",
+      "worksteal",
       "tests",
     ], extend = true },
   ],
@@ -65,6 +68,17 @@ skip_install = true
 dependency_groups = [ "lint" ]
 commands = [ [ "pre-commit", "run", "--all-files" ] ]
 
+[env.pkg_meta]
+description = "check package metadata and wheel contents"
+skip_install = true
+dependency_groups = []
+deps = [ "check-wheel-contents>=0.6.3", "twine>=7", "uv>=0.13" ]
+commands = [
+  [ "uv", "build", "--sdist", "--wheel", "--out-dir", "{env_tmp_dir}", "." ],
+  [ "twine", "check", "{env_tmp_dir}{/}*" ],
+  [ "check-wheel-contents", "--no-config", "{env_tmp_dir}" ],
+]
+
 [env.man]
 description = "build man page"
 package = "editable"
@@ -98,10 +112,19 @@ commands = [
 
 [env.docs-live]
 description = "serve documentation with live reload"
-dependency_groups = [ "docs" ]
-set_env.NO_MKDOCS_2_WARNING = "true"
+package = "editable"
+dependency_groups = [ "docs-live" ]
 commands = [
-  [ "mkdocs", "serve", "--dirty", "--open" ],
+  [
+    "sphinx-autobuild",
+    "-d",
+    "{env_tmp_dir}{/}doctree",
+    "-b",
+    "html",
+    "docs",
+    "{env:READTHEDOCS_OUTPUT:site}{/}html",
+    "--open-browser",
+  ],
 ]
 
 [env.zipapp]

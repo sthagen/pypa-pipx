@@ -38,7 +38,7 @@ Arguments after the app name pass straight through to it:
  Ambiguous arguments
 *********************
 
-pipx can swallow an argument meant for the app when it looks like one of pipx's own options:
+On Python 3.11, pipx can swallow an argument meant for the app when it looks like one of pipx's own options:
 
 .. code-block:: console
 
@@ -62,24 +62,27 @@ separately:
 
     $ pipx run --spec PACKAGE APP
 
-`esptool <https://github.com/espressif/esptool>`_, for example, lists its executables when you guess wrong:
+Under the pip backend, pipx lists the executables of a package when you guess wrong. `esptool
+<https://github.com/espressif/esptool>`_ 4.6.2 ships no ``esptool`` script:
 
 .. code-block:: console
 
-    $ pipx run esptool
+    $ pipx run --spec esptool==4.6.2 esptool
     'esptool' executable script not found in package 'esptool'.
     Available executable scripts:
-        esptool.py - usage: 'pipx run --spec esptool esptool.py [arguments?]'
-        espefuse.py - usage: 'pipx run --spec esptool espefuse.py [arguments?]'
+        esp_rfc2217_server.py - usage: 'pipx run --spec esptool==4.6.2 esp_rfc2217_server.py [arguments?]'
+        espefuse.py - usage: 'pipx run --spec esptool==4.6.2 espefuse.py [arguments?]'
+        espsecure.py - usage: 'pipx run --spec esptool==4.6.2 espsecure.py [arguments?]'
+        esptool.py - usage: 'pipx run --spec esptool==4.6.2 esptool.py [arguments?]'
 
 Run the one you want with ``--spec``:
 
 .. code-block:: console
 
-    $ pipx run --spec esptool esptool.py
+    $ pipx run --spec esptool==4.6.2 esptool.py
 
 Package authors can remove this requirement by declaring a :doc:`pipx.run entry point
-<../explanation/making-packages-compatible>` in their metadata.
+<../how-to/make-packages-compatible>` in their metadata.
 
 .. _tutorial-run-cache:
 
@@ -87,8 +90,9 @@ Package authors can remove this requirement by declaring a :doc:`pipx.run entry 
  Run cache
 ***********
 
-pipx caches each ``pipx run`` environment for a few days so repeated runs start instantly. After the cache expires, the
-next run fetches the latest version.
+pipx caches each ``pipx run`` environment for 14 days so repeated runs skip the install. After the cache expires, the
+next run fetches the latest version. Under the uv backend pipx hands the run to ``uv tool run``, so `uv
+<https://docs.astral.sh/uv/>`_'s own cache applies instead.
 
 .. mermaid::
 
@@ -98,7 +102,7 @@ next run fetches the latest version.
         FETCH --> CACHE["cache venv"]
         CHECK -->|"yes"| REUSE["reuse cached venv"]
         CACHE --> REUSE
-        REUSE --> EXPIRE["expires after a few days"]
+        REUSE --> EXPIRE["expires after 14 days"]
         EXPIRE --> RUN
 
         classDef step fill:#2a9d8f,stroke:#1f7268,color:#fff;
@@ -113,10 +117,10 @@ replacement:
 
     $ pipx run --refresh APP
 
-``--no-cache`` also rebuilds, but marks the new environment for cleanup by a later run. The two options are mutually
-exclusive.
+``--no-cache`` also rebuilds, but under the pip backend marks the new environment for cleanup by a later run. The two
+options are mutually exclusive.
 
-Inspect or clear every cached run environment:
+Show the cache directory or remove pipx's cached run environments:
 
 .. code-block:: console
 
@@ -129,5 +133,5 @@ For how pipx decides what to cache and when, see :doc:`How pipx works <../explan
  Learn more
 ************
 
-- :doc:`Use the uv backend <../how-to/use-uv-backend>`: run with uv, which keeps its own ephemeral cache.
+- :doc:`Use the uv backend <../how-to/use-uv-backend>`: run with ``uv``, which keeps its own ephemeral cache.
 - :doc:`../reference/cli`: every ``pipx run`` flag, including ``--python-args`` and ``--with``.

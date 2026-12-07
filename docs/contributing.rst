@@ -4,7 +4,7 @@
 
 Thanks for your interest in contributing to pipx!
 
-Everyone who interacts with the pipx project via codebase, issue tracker, chat rooms, or otherwise is expected to follow
+We expect everyone who interacts with the pipx project via codebase, issue tracker, chat rooms, or otherwise to follow
 the `PSF Code of Conduct <https://github.com/pypa/.github/blob/main/CODE_OF_CONDUCT.md>`_.
 
 *******************
@@ -12,99 +12,65 @@ the `PSF Code of Conduct <https://github.com/pypa/.github/blob/main/CODE_OF_COND
 *******************
 
 #. Fork `the GitHub repository <https://github.com/pypa/pipx>`_.
-#. Make a branch off of ``main`` and commit your changes to it.
-#. Add a changelog entry.
-#. Submit a pull request to the ``main`` branch on GitHub, referencing an open issue.
+#. Make a branch off ``main`` and commit your changes to it.
+#. Add a user-facing changelog entry, or apply ``skip news`` to a maintenance-only pull request.
+#. Submit a pull request to the ``main`` branch on ``GitHub``, referencing an open issue.
 
 Changelog entries
 =================
 
-The changelog at ``docs/changelog.rst`` is built by `towncrier <https://pypi.org/project/towncrier/>`_ from news
-fragments in the ``changelog.d/`` directory. To add an entry, create a news fragment in that directory named
-``{number}.{type}.md``, where ``{number}`` is the issue number, and ``{type}`` is one of ``feature``, ``bugfix``,
-``doc``, ``removal``, or ``misc``.
+`towncrier <https://pypi.org/project/towncrier/>`_ builds the changelog from news fragments in ``changelog.d/``. Name a
+fragment ``+topic.type.rst`` before opening a pull request, for example ``+reset-eof.bugfix.rst``. Existing numbered
+names such as ``1234.bugfix.rst`` remain valid. The release workflow gets the pull request number, the commit author,
+and its co-authors from the squash commit and links them when it assembles the changelog.
 
-For example, if your issue number is 1234 and it's fixing a bug, then you would create ``changelog.d/1234.bugfix.md``.
-PRs can span multiple categories by creating multiple files: if you added a feature and deprecated/removed an old
-feature for issue #5678, you would create ``changelog.d/5678.feature.md`` and ``changelog.d/5678.removal.md``.
+Use ``feature`` for new capabilities and Python support additions or removals; either causes a minor version bump.
+Use ``change`` for user-visible behavior changes, ``bugfix`` for corrections, ``doc`` for documentation, ``security``
+for security fixes, and ``performance`` for speed or resource improvements. ``deprecation`` announces a future removal;
+``removal`` describes a removed command or option; ``packaging`` covers user-visible distribution or installation
+changes. Use ``breaking`` only for an incompatible behavior change that is not a Python support change.
 
-A changelog entry is meant for end users and should only contain details relevant to them. In order to maintain a
-consistent style, please keep the entry to the point, in sentence case, shorter than 80 characters, and in an
-imperative tone. An entry should complete the sentence "This change will ...". If one line is not enough, use a summary
-line in an imperative tone, followed by a description of the change in one or more paragraphs, each wrapped at 80
-characters and separated by blank lines.
+One pull request may carry several fragments, including two of the same type: ``+reset-eof.bugfix.rst`` and
+``+reset-output.bugfix.rst`` are separate entries. Write each one as a concrete sentence about the effect for a pipx
+user. Internal tests, dependency updates, and CI work need no entry; apply ``skip news`` instead. Bot pull requests
+without a fragment receive that label automatically. If a bot supplies a fragment, the changelog check validates it.
 
-You don't need to reference the pull request or issue number in a changelog entry, since towncrier will add a link
-using the number in the file name. Similarly, you don't need to add your name to the entry, since that will be
-associated with the pull request.
+Do not put a pull request link or author credit in the fragment; hand-written credits fail the changelog check. The
+release workflow appends the squash pull request link and credits the commit's human author and co-authors in the RST
+changelog. GitHub Release notes use their handles. Keep each fragment wrapped to 120 columns; `prek
+<https://github.com/j178/prek>`_ formats the generated changelog before the release commit.
 
-**********************
- Codebase Architecture
-**********************
+**********
+ Concepts
+**********
 
-All source code lives under ``src/pipx/``. The CLI entry point is ``main.py``, which dispatches to command modules in
-``commands/``.
+pipx manages one **environment** per installed application: a virtual environment under ``PIPX_HOME`` named after its
+**main package**, plus an optional suffix. ``pipx inject`` adds **injected packages** to an existing environment. pipx
+resolves ``PIPX_HOME`` and every other location from environment variables, platform defaults, and legacy fallback
+paths (see :doc:`reference/environment-variables`).
 
-.. mermaid::
+A **backend** installs packages into environments. The pip backend links every environment to one **shared pip**
+environment through a ``.pth`` file; the uv backend calls ``uv venv`` and ``uv pip`` and needs no shared environment.
+Each environment runs on an **interpreter** that pipx resolves from ``--python``. When ``--fetch-python`` is
+``missing`` or ``always``, pipx downloads a standalone build from `python-build-standalone
+<https://github.com/astral-sh/python-build-standalone/releases>`_ and caches it; ``pipx interpreter list``, ``prune``,
+and ``upgrade`` manage those builds.
 
-    flowchart TD
-        MAIN["main.py<br/>CLI parser + dispatch"] --> CMDS["commands/"]
-        CMDS --> INSTALL["install.py"]
-        CMDS --> RUN["run.py"]
-        CMDS --> UPGRADE["upgrade.py"]
-        CMDS --> INJECT["inject.py"]
-        CMDS --> LIST["list_packages.py"]
-        CMDS --> PIN["pin.py"]
-        CMDS --> INTERP_CMD["interpreter.py"]
-        CMDS --> OTHER["uninstall, uninject,<br/>reinstall, ensure_path,<br/>environment, run_pip"]
+After an install, pipx **exposes** the package's resources: its console and GUI scripts (**apps**), man pages, and shell
+completions, linked into ``PIPX_BIN_DIR``, ``PIPX_MAN_DIR``, and ``PIPX_COMPLETION_DIR``. Each environment's
+**metadata** records the install source, backend, pip arguments, interpreter, and exposed resources, so ``upgrade``,
+``reinstall``, and ``install-all`` can rebuild the same state.
 
-        MAIN --> VENV["venv.py<br/>Venv + VenvContainer"]
-        MAIN --> PATHS["paths.py<br/>PIPX_HOME resolution"]
-        VENV --> SHARED["shared_libs.py<br/>shared pip venv"]
-        VENV --> INSPECT["venv_inspect.py<br/>metadata reader"]
-        VENV --> META["pipx_metadata_file.py<br/>JSON persistence"]
+``pipx run`` uses the **run cache** instead: temporary environments keyed on the requirements and installer settings,
+which expire after 14 days. A **script** with :pep:`723` inline metadata works as a package: ``pipx run`` installs its
+declared dependencies into a cached temporary environment, and ``pipx install`` hands either backend the same wheel
+built from the script and records its path or URL.
 
-        RUN --> SPEC["package_specifier.py<br/>PEP 508 parsing"]
-        RUN --> INTERP["interpreter.py<br/>Python resolution"]
-        INTERP --> STANDALONE["standalone_python.py<br/>download builds"]
-
-        style MAIN fill:#3f72af,color:#fff
-        style CMDS fill:#2a9d8f,color:#fff
-        style INSTALL fill:#2a9d8f,color:#fff
-        style RUN fill:#2a9d8f,color:#fff
-        style UPGRADE fill:#2a9d8f,color:#fff
-        style INJECT fill:#2a9d8f,color:#fff
-        style LIST fill:#2a9d8f,color:#fff
-        style PIN fill:#2a9d8f,color:#fff
-        style INTERP_CMD fill:#2a9d8f,color:#fff
-        style OTHER fill:#2a9d8f,color:#fff
-        style VENV fill:#7c4dff,color:#fff
-        style PATHS fill:#c78c20,color:#fff
-        style SHARED fill:#c78c20,color:#fff
-        style INSPECT fill:#7c4dff,color:#fff
-        style META fill:#7c4dff,color:#fff
-        style SPEC fill:#388e3c,color:#fff
-        style INTERP fill:#388e3c,color:#fff
-        style STANDALONE fill:#388e3c,color:#fff
-
-Key modules
-===========
-
-``venv.py`` is the core abstraction. ``Venv`` wraps a single virtual environment (create, install, uninstall, upgrade)
-and ``VenvContainer`` manages the collection under ``PIPX_HOME/venvs/``. Both delegate pip operations to the shared
-libraries venv managed by ``shared_libs.py``.
-
-``paths.py`` resolves all directory locations from environment variables, platform defaults, and legacy fallback paths.
-``pipx_metadata_file.py`` serializes install options (spec, pip args, injected packages) to JSON inside each venv so
-that ``upgrade`` and ``reinstall`` can reproduce the original install.
-
-``interpreter.py`` and ``standalone_python.py`` handle Python version resolution. When ``--fetch-python`` is ``missing``
-or ``always``, pipx downloads a standalone build from `python-build-standalone
-<https://github.com/astral-sh/python-build-standalone/releases>`_ and caches it locally. The ``pipx interpreter``
-subcommands (list, prune, upgrade) manage these cached interpreters.
-
-``script.py`` parses PEP 723 inline metadata. ``run`` installs the declared dependencies in a cached temporary venv.
-``install`` sends both backends the same generated wheel and records the source path or URL.
+**Example: installing black.** ``pipx install black`` resolves the default interpreter, creates the ``black``
+environment, and has the backend install ``black`` into it. pipx then exposes the ``black`` and ``blackd`` apps and
+records the source ``black`` and its pip arguments in the metadata. A later ``pipx upgrade black`` reads that metadata,
+upgrades the package with the same backend and arguments, exposes any apps the new version adds, and removes the links
+of any it dropped.
 
 *****************************
  Running pipx For Development
@@ -125,24 +91,8 @@ editable install:
 Setup
 =====
 
-pipx uses `tox <https://pypi.org/project/tox/>`_ for development, continuous integration testing, and various tasks.
-
-``tox`` defines environments in ``tox.toml`` which can be run with ``tox run -e ENV_NAME``. Environment names can be
-listed with ``tox list``.
-
-Install tox for pipx development:
-
-.. code-block:: console
-
-    $ python -m pip install --user tox
-
-Tests are defined as ``tox`` environments. You can see all tox environments with
-
-.. code-block:: console
-
-    $ tox list
-
-At the time of this writing, the output looks like this
+pipx uses `tox <https://pypi.org/project/tox/>`_ for development, continuous integration testing, and other tasks.
+``tox list`` shows its environments; at the time of writing, the output looks like this:
 
 .. code-block:: text
 
@@ -152,10 +102,11 @@ At the time of this writing, the output looks like this
     3.13 -> run tests with 3.13
     3.12 -> run tests with 3.12
     3.11 -> run tests with 3.11
-    type -> run the type checker
-    lint -> run pre-commit on the codebase
+    3.15t -> run tests with 3.15t
     docs -> build documentation
+    lint -> run pre-commit on the codebase
     man  -> build man page
+    type -> run the type checker
 
     additional environments:
     dev       -> generate a DEV environment
@@ -167,13 +118,13 @@ At the time of this writing, the output looks like this
 Creating a developer environment
 ================================
 
-For developing the tool (and to attach to your IDE) we recommend creating a Python environment via ``tox run -e dev``,
-afterwards use the Python interpreter available under ``.tox/dev/bin/python``.
+For development (and to attach your IDE), create a Python environment with ``tox run -e dev``, then use the interpreter
+at ``.tox/dev/bin/python``.
 
 Unit Tests
 ==========
 
-To run unit tests in Python 3.15, you can run
+Run the unit tests on Python 3.15 with:
 
 .. code-block:: console
 
@@ -181,30 +132,24 @@ To run unit tests in Python 3.15, you can run
 
 .. tip::
 
-    You can run a specific unit test by passing arguments to pytest, the test runner pipx uses:
-
-    .. code-block:: console
-
-        $ tox run -e 3.15 -- -k EXPRESSION
-
-    ``EXPRESSION`` can be a test name, such as
+    ``tox`` passes the arguments after ``--`` to `pytest <https://docs.pytest.org>`_, the test runner pipx uses, so
+    ``-k EXPRESSION`` selects tests by name:
 
     .. code-block:: console
 
         $ tox run -e 3.15 -- -k test_uninstall
 
-    Coverage errors can usually be ignored when only running a subset of tests.
+    You can usually ignore coverage errors when you run only a subset of tests.
 
 Running Unit Tests Offline
 ==========================
 
-Running the unit tests requires a directory ``.pipx_tests/package_cache`` to be populated from a fixed list of package
-distribution files (wheels or source files). If you have network access, ``tox`` automatically makes sure this
-directory is populated (including downloading files if necessary) as a first step. Thus, if you are running the tests
-with network access, you can ignore the rest of this section.
+The unit tests need a ``.pipx_tests/package_cache`` directory populated from a fixed list of package distribution files
+(wheels or source files). With network access, ``tox`` populates it as a first step, downloading files when needed, so
+you can skip the rest of this section.
 
-If, however, you wish to run tests offline without the need for network access, you can populate
-``.pipx_tests/package_cache`` yourself manually beforehand when you do have network access.
+To run the tests without network access, populate ``.pipx_tests/package_cache`` beforehand, while you still have
+network access.
 
 Lint Tests
 ==========
@@ -215,96 +160,94 @@ Linting runs through `pre-commit <https://pre-commit.com/>`_, wired into the ``l
 
     $ tox run -e lint
 
-The key hooks are ``ruff-check`` and ``ruff-format`` (lint and format Python), ``codespell`` (spelling), ``mdformat``
-(Markdown, wrapped at 120), ``yamlfmt`` (YAML), and ``pyproject-fmt`` (``pyproject.toml``).
+The main hooks are ``ruff-check`` and ``ruff-format`` (lint and format Python), ``codespell`` (spelling), ``mdformat``
+(Markdown, wrapped at 120), ``yamlfmt`` (YAML), ``pyproject-fmt`` (``pyproject.toml``), and ``flake8-lazy``.
+
+``flake8-lazy`` keeps the ``__lazy_modules__`` list at the top of each pipx module up to date. On Python 3.15 and later
+(:pep:`810`) the modules it lists load on first use rather than at import, which shortens CLI startup; older Pythons
+ignore the list. The hook rewrites the list itself, so when it fails, review and stage its change. A module whose import
+has a side effect that must happen at startup (reading environment variables or terminal state) belongs in
+``standalone.lazy-exclude-modules`` under ``[tool.flake8-lazy]`` in ``pyproject.toml``.
 
 Type checking
 =============
 
-Type checking uses `ty <https://github.com/astral-sh/ty>`_ and runs in its own tox environment rather than pre-commit,
-since pre-commit.ci cannot install its heavier dependency set:
+Type checking uses `ty <https://github.com/astral-sh/ty>`_ and runs in its own tox environment rather than
+``pre-commit``, since pre-commit.ci cannot install its heavier dependency set:
 
 .. code-block:: console
 
     $ tox run -e type
 
-A dedicated GitHub Actions job runs the same check on every pull request.
+A dedicated `GitHub Actions <https://docs.github.com/actions>`_ job runs the same check on every pull request.
 
 Installing or injecting new packages in tests
 =============================================
 
-If the tests are modified such that a new package / version combination is ``pipx install``ed or ``pipx inject``ed that
-wasn't used in other tests, then one must make sure it's added properly to the packages lists in
-``testdata/tests_packages``.
+When a test installs or injects a package and version that no other test uses, add it to the package lists in
+``testdata/tests_packages``:
 
-To accomplish this:
+#. Add the package to ``testdata/tests_packages/primary_packages.txt``.
+#. On each platform and Python version the tests run on, regenerate that platform's list:
 
-- Edit ``testdata/tests_packages/primary_packages.txt`` to add the new package(s) that you wish to ``pipx install`` or
-  ``pipx inject`` in the tests.
+   .. code-block:: console
 
-Then using Github workflows to generate all platforms in the Github CI:
+       $ python scripts/list_test_packages.py testdata/tests_packages/primary_packages.txt testdata/tests_packages
 
-- Manually activate the Github workflow: Create tests package lists for offline tests
-- Download the artifact ``lists`` and put the files from it into ``testdata/tests_packages/``
-
-Finally, check-in the new or modified list files in the directory ``testdata/tests_packages``
+#. Commit the new or modified list files in ``testdata/tests_packages``.
 
 **********************************************
  Testing pipx on Continuous Integration builds
 **********************************************
 
-Upon opening pull requests GitHub Actions will automatically trigger.
+``GitHub Actions`` runs the checks when you open a pull request.
 
 ***********************
  Building Documentation
 ***********************
 
-The documentation is built with Sphinx. When updating pipx docs, make sure you are modifying the ``docs`` directory.
-
-Build the HTML documentation with
+`Sphinx <https://www.sphinx-doc.org>`_ builds the documentation from the ``docs`` directory; edit the pages there. Build
+the HTML documentation with:
 
 .. code-block:: console
 
     $ tox run -e docs
 
-This runs ``sphinx-build`` with ``-W --keep-going``, so any warning fails the build. The CLI reference is generated
-from pipx's argparse parser by sphinx-argparse-cli, so it cannot drift from the actual commands. For a live-reloading
-preview while editing, use ``tox run -e docs-live``.
+This runs ``sphinx-build`` with ``-W --keep-going``, so any warning fails the build. `sphinx-argparse-cli
+<https://github.com/tox-dev/sphinx-argparse-cli>`_ generates the CLI reference from pipx's argument parser, so it cannot
+drift from the commands. For a live-reloading preview while editing, use ``tox run -e docs-live``.
 
 ********************************
  Releasing New ``pipx`` Versions
 ********************************
 
-The release process for pipx is designed to be simple and fully automated with a single button press. The workflow
-automatically determines the next version based on changelog fragments, generates the changelog, creates the release
-commit, and publishes to PyPI.
+The protected pre-release workflow determines the next version from the fragment types, builds the changelog, runs
+``release-creator contributors`` to add a *New Contributors* subsection, formats the changelog with ``prek``, and
+prepares a patch. The repository-scoped App then pushes the release commit and annotated tag.
 
 Initiating a Release
 ====================
 
-Navigate to the **Actions** tab in the GitHub repository and select the **Pre-release** workflow. Click **Run
-workflow** and choose the appropriate version bump strategy. The ``auto`` option intelligently determines whether a
-minor or patch bump is needed by examining the types of changelog fragments present. If new features or removals exist,
-it performs a minor version bump; otherwise, it increments the patch version. Alternatively, you can explicitly select
-``major``, ``minor``, or ``patch`` to control the version increment directly.
+Run **Pre-release** from the Actions tab on ``main``. Choose ``auto`` to calculate the version from the fragments, or
+choose ``major``, ``minor``, or ``patch`` to override the bump. The input is a bump type, never a typed version number.
+To preview the same inputs locally without pushing, run ``python scripts/release.py`` or ``python scripts/release.py
+--bump minor`` from an installed ``release`` dependency group.
 
 What Happens During Release
 ===========================
 
-Once triggered, the pre-release workflow executes the ``scripts/release.py`` script which collects all changelog
-fragments from the ``changelog.d/`` directory and uses towncrier to generate the updated changelog. It then creates a
-release commit with the message "Release {version}" and tags it with the version number. After running pre-commit hooks
-to ensure formatting, both the commit and tag are pushed to the main branch.
+The tag starts the release workflow. It builds the sdist and wheel with locked build dependencies, and builds
+``pipx.pyz`` from the wheel and the runtime dependencies locked for the zipapp targets. In parallel it renders Markdown
+notes from that tag's RST changelog. Once the zipapp passes its smoke test, the distributions go to `PyPI
+<https://pypi.org>`_ with `trusted publishing <https://docs.pypi.org/trusted-publishers/>`_. After ``PyPI`` has the
+expected files, a single step creates the GitHub Release with the zipapp attached.
 
-The act of pushing a version tag (matching the pattern ``*.*.*``) automatically triggers the main release workflow.
-This workflow builds the project distribution files, publishes the package to PyPI using trusted publishing, creates a
-GitHub release with auto-generated notes, and builds the zipapp using the minimum supported Python version before
-uploading it to the GitHub release assets.
+Retry a failed run with "Re-run failed jobs", which uploads the same built files; the release job checks their SHA256
+digests against ``PyPI`` before it writes the GitHub Release.
 
 Version Calculation Examples
 ============================
 
-Starting from version ``1.8.0``, the version bump types produce the following results: ``auto`` with feature fragments
-becomes ``1.9.0``, while ``auto`` with only bugfixes becomes ``1.8.1``. Selecting ``major`` explicitly jumps to
-``2.0.0``, ``minor`` moves to ``1.9.0``, and ``patch`` increments to ``1.8.1``. This automation eliminates the need for
-manual version management and ensures consistency across releases.
+Starting from ``1.8.0``, ``auto`` with a feature becomes ``1.9.0`` and ``auto`` with only bug fixes becomes ``1.8.1``.
+Selecting ``major`` yields ``2.0.0``, ``minor`` yields ``1.9.0``, and ``patch`` yields ``1.8.1``. Removing support for
+an older Python is a feature here because earlier pipx releases remain installable on that interpreter.

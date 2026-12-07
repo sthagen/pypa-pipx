@@ -14,8 +14,8 @@ pipx runs on macOS, Linux, and Windows.
  Check the requirements
 ***********************
 
-Installing pipx needs Python 3.11 or newer; the apps it runs can target Python 3.3 or newer. Without Python 3.11, see
-the `Python 3 installation guide <https://realpython.com/installing-python/>`_.
+Installing pipx needs Python 3.11 or newer, and so does any interpreter you pass with ``--python``. Without Python
+3.11, see the `Python 3 installation guide <https://realpython.com/installing-python/>`_.
 
 You also need ``pip`` for ``python3``. The steps vary by system; see `pip's installation instructions
 <https://pip.pypa.io/en/stable/installation/>`_. On Linux, install through a `Linux package manager
@@ -61,8 +61,8 @@ Other distributions, using ``pip``:
 .. warning::
 
     Distributions that adopt `PEP 668 <https://peps.python.org/pep-0668/>`_ (Ubuntu 23.04+, Debian 12+, Fedora 38+) mark
-    the system Python as externally managed, so ``pip install --user`` fails with ``externally-managed-environment``. Use
-    the distribution package (``apt install pipx``, ``dnf install pipx``). If none exists, install pipx into its own
+    the system Python as externally managed, so ``pip install --user`` fails with ``externally-managed-environment``.
+    Use the distribution package (``apt install pipx``, ``dnf install pipx``). If none exists, install pipx into its own
     virtual environment:
 
     .. code-block:: console
@@ -118,7 +118,7 @@ Or via pip:
  Optional PATH commands
 ***********************
 
-Add the global app directory to the system ``PATH`` (pipx 1.5.0+):
+Add the global app directory to the system ``PATH`` (pipx 1.6.0+):
 
 .. code-block:: console
 
@@ -129,7 +129,7 @@ Prepend the pipx bin directory instead of appending it, so pipx apps win over sy
 
 .. code-block:: console
 
-    $ sudo pipx ensurepath --prepend
+    $ pipx ensurepath --prepend
 
 For where these directories live and how to change them, see :doc:`configure-paths`.
 
@@ -159,18 +159,36 @@ interpreter:
 ******************
 
 Let pipx manage its own installation so ``pipx upgrade pipx`` keeps it current and you avoid distro packages that ship
-older versions. Bootstrap it through a throwaway virtual environment:
+older versions. Bootstrap it through a throwaway virtual environment in a fresh private directory:
 
 .. code-block:: console
 
-    $ python3 -m venv /tmp/bootstrap
-    $ /tmp/bootstrap/bin/pip install pipx
-    $ /tmp/bootstrap/bin/pipx install pipx
-    $ /tmp/bootstrap/bin/pipx ensurepath
-    $ rm -rf /tmp/bootstrap
+    $ bootstrap=$(mktemp -d)
+    $ python3 -m venv "$bootstrap"
+    $ "$bootstrap/bin/pip" install pipx
+    $ "$bootstrap/bin/pipx" install pipx
+    $ "$bootstrap/bin/pipx" ensurepath
+    $ rm -rf "$bootstrap"
+
+``mktemp -d`` creates a directory with a random name that only you can enter. Avoid a fixed path such as
+``/tmp/bootstrap``: on a shared host another user can create it first and plant code that every Python process started
+from the bootstrap runs, including the ``sudo`` step below.
+
+On Unix, pipx uses the environment directory name, with the recorded install suffix when present, to recognize its
+self-managed environment. Keep the environment directory name when moving its parent directory.
 
 After this, ``pipx upgrade pipx`` upgrades pipx like any other managed app. On Windows, pipx cannot delete its own
 running executable, so it moves locked files to a trash directory and cleans them up on the next run.
+
+To share one self-managed pipx between all users on Unix, run the bootstrap's ``install`` with ``sudo`` and
+``--global`` instead, before removing the bootstrap directory. The installed ``pipx`` then works on each user's own
+environments, and on the global ones only when you pass ``--global``:
+
+.. code-block:: console
+
+    $ sudo "$bootstrap/bin/pipx" install --global pipx
+    $ pipx install pycowsay
+    $ sudo pipx install --global pycowsay
 
 .. _install-from-source-control:
 
@@ -185,7 +203,7 @@ pipx accepts any source pip supports, including git repositories. Using ``black`
     $ pipx install git+https://github.com/psf/black.git
     $ pipx install git+ssh://git@github.com/psf/black
     $ pipx install git+https://github.com/psf/black.git@branch
-    $ pipx install git+https://github.com/psf/black.git@ce14fa8b497bae2b50ec48b3bd7022573a59cdb1
+    $ pipx install git+https://github.com/psf/black.git@258e7dbf348bc23cb70b8cdf693481c04634ebcc
     $ pipx install https://github.com/psf/black/archive/18.9b0.zip
 
 Use a direct URL requirement to install extras:

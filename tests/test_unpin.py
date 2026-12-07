@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+import sys
+from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from helpers import run_pipx_cli
+from harness import remove_venv_interpreter, run_pipx_cli, write_wheel
 from package_info import PKG
-from pipx import paths
+from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -21,8 +23,7 @@ def test_unpin(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["unpin", "nox"])
     assert not run_pipx_cli(["upgrade", "nox"])
 
-    captured = capsys.readouterr()
-    assert "nox is already at latest version" in captured.out
+    assert "nox is already at latest version" in capsys.readouterr().out
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -42,7 +43,7 @@ def test_unpin_json(capsys: pytest.CaptureFixture[str]) -> None:
                     {
                         "environment": "pycowsay",
                         "injected": False,
-                        "location": str(paths.ctx.venvs / "pycowsay"),
+                        "location": str(CTX.venvs / "pycowsay"),
                         "package": "pycowsay",
                         "status": "unpinned",
                         "version": "0.0.0.2",
@@ -77,13 +78,12 @@ def test_unpin_with_suffix(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["pin", "black@1"])
     assert not run_pipx_cli(["unpin", "black@1"])
 
-    captured = capsys.readouterr()
-    assert "pipx unpinned 1 package in venv black@1" in captured.out
-
+    unpin_out: Final[str] = capsys.readouterr().out
     assert not run_pipx_cli(["upgrade", "black@1"])
-
-    captured = capsys.readouterr()
-    assert "upgraded package black@1 from 22.8.0 to 22.10.0" in captured.out
+    assert (
+        "pipx unpinned 1 package in venv black@1" in unpin_out,
+        "upgraded package black@1 from 22.8.0 to 22.10.0" in capsys.readouterr().out,
+    ) == (True, True)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -100,33 +100,57 @@ def test_unpin_warning(caplog: pytest.LogCaptureFixture) -> None:
 def test_unpin_not_installed_package(capsys: pytest.CaptureFixture[str]) -> None:
     assert run_pipx_cli(["unpin", "abc"])
 
-    captured = capsys.readouterr()
-    assert "pipx does not manage package abc" in captured.err
+    assert "pipx does not manage package abc" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_unpin_injected_packages(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", "black"])
-    assert not run_pipx_cli(["inject", "black", "nox", "pylint"])
+    assert not run_pipx_cli(["inject", "black", "nox", "isort"])
     assert not run_pipx_cli(["pin", "black"])
     assert not run_pipx_cli(["unpin", "black"])
 
-    captured = capsys.readouterr()
-    assert "pipx unpinned 3 packages in venv black" in captured.out
+    assert "pipx unpinned 3 packages in venv black" in capsys.readouterr().out
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_unpin_reports_only_changed_packages(
-    empty_project: Path,
+    empty_project_wheel: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
-    assert not run_pipx_cli(["inject", "pycowsay", str(empty_project)])
+    assert not run_pipx_cli(["inject", "pycowsay", str(empty_project_wheel)])
     assert not run_pipx_cli(["pin", "pycowsay", "--injected-only"])
     capsys.readouterr()
 
     assert not run_pipx_cli(["unpin", "pycowsay"])
-    output = capsys.readouterr().out
-    assert "pipx unpinned 1 package in venv pycowsay" in output
-    assert "  - empty-project" in output
-    assert "  - pycowsay" not in output
+
+    output: Final[str] = capsys.readouterr().out
+    assert (
+        "pipx unpinned 1 package in venv pycowsay" in output,
+        "  - empty-project" in output,
+        "  - pycowsay" in output,
+    ) == (True, True, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_unpin_broken_interpreter() -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    assert not run_pipx_cli(["pin", "pycowsay"])
+    remove_venv_interpreter("pycowsay")
+
+    assert run_pipx_cli(["unpin", "pycowsay"]) == 0
+    assert not PipxMetadata(CTX.venvs / "pycowsay").main_package.pinned
+    assert run_pipx_cli(["repair", "--python", sys.executable, "pycowsay"]) == 0
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_unpin_deleted_local_wheel(tmp_path: Path) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "demo", "1")
+    assert not run_pipx_cli(["install", str(wheel)])
+    assert not run_pipx_cli(["pin", "demo"])
+    wheel.unlink()
+
+    assert run_pipx_cli(["unpin", "demo"]) == 0
+
+    assert not PipxMetadata(CTX.venvs / "demo").main_package.pinned

@@ -8,83 +8,107 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Final
 
 import pytest
+from filelock import BaseFileLock
 
-from helpers import (
-    PIPX_METADATA_LEGACY_VERSIONS,
+from harness import (
+    SKIP_IF_WINDOWS,
     app_name,
     assert_package_metadata,
     create_package_info_ref,
     mock_legacy_venv,
+    pipx_subprocess_env,
     remove_venv_interpreter,
     run_pipx_cli,
-    skip_if_windows,
+    write_wheel,
 )
 from package_info import PKG
-from pipx import constants, paths, shared_libs, venv
+from pipx import constants, shared_libs, venv
 from pipx.commands import common
 from pipx.commands.list_packages import list_packages
-from pipx.pipx_metadata_file import (
-    PIPX_INFO_FILENAME,
-    PackageInfo,
-    _json_decoder_object_hook,  # ruff:ignore[import-private-name]  # the decode hook has no public re-export
-)
+from pipx.constants import EXIT_CODE_LIST_PROBLEM
+from pipx.options import ListOptions
+from pipx.paths import CTX
+from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata, load_spec_file
+from pipx.shared_libs import SHARED_LIBS_MAX_AGE_SEC
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
-    from pathlib import Path
+    from collections.abc import Callable, Generator
 
-    from pytest_mock import MockerFixture
+    from pytest_mock import MockerFixture, MockType
     from pytest_subprocess import FakeProcess
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["list"])
-    captured = capsys.readouterr()
-    assert "nothing has been installed with pipx" in captured.err
+    assert "nothing has been installed with pipx" in capsys.readouterr().err
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.skipif(not constants.WINDOWS and os.geteuid() == 0, reason="root reads files whatever their mode")
+@pytest.mark.parametrize(
+    ("flags", "listed"),
+    [
+        pytest.param([], "package black", id="text"),
+        pytest.param(["--short"], "black ", id="short"),
+        pytest.param(["--json"], '"black"', id="json"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_reports_unreadable_metadata_per_environment(
+    capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture, flags: list[str], listed: str
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay", PKG["black"]["spec"]])
+    (CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME).chmod(0)
+    capsys.readouterr()
+    caplog.clear()
+
+    assert (
+        run_pipx_cli(["list", *flags]),
+        listed in capsys.readouterr().out,
+        "package pycowsay has pipx metadata this user cannot read" in caplog.text,
+        "has no internal pipx metadata" in caplog.text,
+    ) == (EXIT_CODE_LIST_PROBLEM, True, True, False)
 
 
 def test_list_allows_read_only_venv_lock(tmp_path: Path, mocker: MockerFixture) -> None:
-    venv_dir = tmp_path / "venvs" / "example"
-    venv_dir.mkdir(parents=True)
-    venv_container = venv.VenvContainer(venv_dir.parent)
-    lock = mocker.Mock()
+    (venv_dir := tmp_path / "venvs" / "example").mkdir(parents=True)
+    venv_container: Final[venv.VenvContainer] = venv.VenvContainer(venv_dir.parent)
+    lock: Final[MockType] = mocker.create_autospec(BaseFileLock, instance=True)
+    # Python before 3.14 ignores a keyword argument naming a method of an autospec
     lock.acquire.side_effect = PermissionError("read-only lock file")
-    mocker.patch.object(venv_container, "venv_lock", return_value=lock)
-    list_packages_module = importlib.import_module("pipx.commands.list_packages")
+    mocker.patch.object(venv_container, "venv_lock", return_value=lock, autospec=True)
     mocker.patch.object(
-        list_packages_module,
+        importlib.import_module("pipx.commands.list_packages"),
         "get_venv_summary",
         return_value=("package example 1", common.VenvProblems()),
+        autospec=True,
     )
 
     assert not list_packages(
         venv_container,
         [venv_dir],
-        include_injected=False,
-        json_format=False,
-        short_format=False,
-        pinned_only=False,
+        ListOptions(include_injected=False, json_format=False, short_format=False, pinned_only=False),
     )
 
     lock.release.assert_not_called()
 
 
-@skip_if_windows
+@SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_cli_global(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
-    captured = capsys.readouterr()
-    assert "installed package" in captured.out
+    assert "installed package" in capsys.readouterr().out
 
     assert not run_pipx_cli(["list", "--global"])
-    captured = capsys.readouterr()
-    assert "nothing has been installed with pipx" in captured.err
+    assert "nothing has been installed with pipx" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -92,40 +116,49 @@ def test_missing_interpreter(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
 
     assert not run_pipx_cli(["list"])
-    captured = capsys.readouterr()
-    assert "package pycowsay has invalid interpreter" not in captured.err
+    assert "package pycowsay has invalid interpreter" not in capsys.readouterr().err
 
     remove_venv_interpreter("pycowsay")
 
     assert run_pipx_cli(["list"])
-    captured = capsys.readouterr()
-    assert "package pycowsay has invalid interpreter" in captured.err
+    assert "package pycowsay has invalid interpreter" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("uv_symlinked_install")
+def test_list_counts_link_to_uv_symlinked_man_page_as_exposed(capsys: pytest.CaptureFixture[str]) -> None:
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list"])
+
+    assert f"    - {Path('man1', 'tool.1')}\n" in capsys.readouterr().out
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_suffix(capsys: pytest.CaptureFixture[str]) -> None:
-    suffix = "_x"
+    suffix: Final[str] = "_x"
     assert not run_pipx_cli(["install", "pycowsay", f"--suffix={suffix}"])
 
     assert not run_pipx_cli(["list"])
-    captured = capsys.readouterr()
-    assert f"package pycowsay 0.0.0.2 (pycowsay{suffix})," in captured.out
+    assert f"package pycowsay 0.0.0.2 (pycowsay{suffix})," in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("metadata_version", PIPX_METADATA_LEGACY_VERSIONS)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_list_legacy_venv(capsys: pytest.CaptureFixture[str], metadata_version: str | None) -> None:
+def test_list_legacy_venv_without_metadata(capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    mock_legacy_venv("pycowsay", metadata_version=None)
+
+    assert run_pipx_cli(["list"])
+    assert "package pycowsay has no internal pipx metadata" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("metadata_version", ["0.1", "0.2", "0.3"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_legacy_venv(capsys: pytest.CaptureFixture[str], metadata_version: str) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     mock_legacy_venv("pycowsay", metadata_version=metadata_version)
 
-    if metadata_version is None:
-        assert run_pipx_cli(["list"])
-        captured = capsys.readouterr()
-        assert "package pycowsay has missing internal pipx metadata" in captured.err
-    else:
-        assert not run_pipx_cli(["list"])
-        captured = capsys.readouterr()
-        assert "package pycowsay 0.0.0.2," in captured.out
+    assert not run_pipx_cli(["list"])
+    assert "package pycowsay 0.0.0.2," in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -141,54 +174,61 @@ def test_list_legacy_venv(capsys: pytest.CaptureFixture[str], metadata_version: 
 )
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_returns_problem_for_corrupt_metadata(metadata: str) -> None:
-    venv_dir = paths.ctx.venvs / "broken"
-    venv_dir.mkdir(parents=True)
+    (venv_dir := CTX.venvs / "broken").mkdir(parents=True)
     (venv_dir / PIPX_INFO_FILENAME).write_text(metadata, encoding="utf-8")
-    assert run_pipx_cli(["list"]) == constants.EXIT_CODE_LIST_PROBLEM
+    assert run_pipx_cli(["list"]) == EXIT_CODE_LIST_PROBLEM
 
 
 @pytest.mark.parametrize("metadata_version", ["0.1"])
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_suffix_legacy_venv(capsys: pytest.CaptureFixture[str], metadata_version: str) -> None:
-    suffix = "_x"
+    suffix: Final[str] = "_x"
     assert not run_pipx_cli(["install", "pycowsay", f"--suffix={suffix}"])
     mock_legacy_venv(f"pycowsay{suffix}", metadata_version=metadata_version)
 
     assert not run_pipx_cli(["list"])
     captured = capsys.readouterr()
     assert f"package pycowsay 0.0.0.2 (pycowsay{suffix})," in captured.out
-    assert f"shell completions are exposed at {paths.ctx.completion_dir}" in captured.out
+    assert f"shell completions are exposed at {CTX.completion_dir}" in captured.out
 
 
+_TEST_LIST_JSON_PATTERN: Final[re.Pattern[str]] = re.compile(r"\S")
+
+
+@pytest.mark.parametrize(
+    "venv_bin_dir",
+    [
+        pytest.param("bin", id="posix", marks=pytest.mark.skipif(constants.WINDOWS, reason="POSIX venv layout")),
+        pytest.param(
+            "Scripts", id="windows", marks=pytest.mark.skipif(not constants.WINDOWS, reason="Windows venv layout")
+        ),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_list_json(capsys: pytest.CaptureFixture[str]) -> None:
-    pipx_venvs_dir = paths.ctx.home / "venvs"
-    venv_bin_dir = "Scripts" if constants.WINDOWS else "bin"
+def test_list_json(capsys: pytest.CaptureFixture[str], tmp_path: Path, venv_bin_dir: str) -> None:
+    pipx_venvs_dir: Final[Path] = CTX.home / "venvs"
 
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
     assert not run_pipx_cli(["install", PKG["pylint"]["spec"]])
     assert not run_pipx_cli(["inject", "pylint", PKG["black"]["spec"]])
-    captured = capsys.readouterr()
+    capsys.readouterr()
 
     assert not run_pipx_cli(["list", "--output", "json"])
     captured = capsys.readouterr()
 
-    assert not re.search(r"\S", captured.err)
-    json_parsed = json.loads(captured.out, object_hook=_json_decoder_object_hook)
+    assert not _TEST_LIST_JSON_PATTERN.search(captured.err)
+    (listed := tmp_path / "list.json").write_text(captured.out, encoding="utf-8")
+    json_parsed = load_spec_file(listed)
 
-    # raises error if not valid json
     assert sorted(json_parsed["venvs"].keys()) == ["pycowsay", "pylint"]
 
-    # pycowsay venv
-    pycowsay_package_ref = create_package_info_ref("pycowsay", "pycowsay", pipx_venvs_dir)
     assert_package_metadata(
-        PackageInfo(**json_parsed["venvs"]["pycowsay"]["metadata"]["main_package"]),
-        pycowsay_package_ref,
+        PackageInfo.from_dict(json_parsed["venvs"]["pycowsay"]["metadata"]["main_package"]),
+        create_package_info_ref("pycowsay", "pycowsay", pipx_venvs_dir),
     )
     assert json_parsed["venvs"]["pycowsay"]["metadata"]["injected_packages"] == {}
 
-    # pylint venv
-    pylint_package_ref = create_package_info_ref(
+    pylint_package_ref: Final[PackageInfo] = create_package_info_ref(
         "pylint",
         "pylint",
         pipx_venvs_dir,
@@ -205,28 +245,91 @@ def test_list_json(capsys: pytest.CaptureFixture[str]) -> None:
         },
     )
     assert_package_metadata(
-        PackageInfo(**json_parsed["venvs"]["pylint"]["metadata"]["main_package"]),
+        PackageInfo.from_dict(json_parsed["venvs"]["pylint"]["metadata"]["main_package"]),
         pylint_package_ref,
     )
     assert sorted(json_parsed["venvs"]["pylint"]["metadata"]["injected_packages"].keys()) == ["black"]
-    black_package_ref = create_package_info_ref("pylint", "black", pipx_venvs_dir, include_apps=False)
     assert_package_metadata(
-        PackageInfo(**json_parsed["venvs"]["pylint"]["metadata"]["injected_packages"]["black"]),
-        black_package_ref,
+        PackageInfo.from_dict(json_parsed["venvs"]["pylint"]["metadata"]["injected_packages"]["black"]),
+        create_package_info_ref("pylint", "black", pipx_venvs_dir, include_apps=False),
     )
+
+
+@pytest.fixture
+def self_managed_pipx(
+    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    tmp_path: Path,
+) -> PipxMetadata:
+    assert not run_pipx_cli(["install", str(write_wheel(tmp_path / "wheels", "pipx", "1.0"))])
+    return PipxMetadata(CTX.venvs / "pipx")
+
+
+@pytest.fixture
+def exported_self_managed_interpreter(
+    self_managed_pipx: PipxMetadata, capsys: pytest.CaptureFixture[str]
+) -> Callable[[Path], dict[str, str] | None]:
+    def export(recorded: Path) -> dict[str, str] | None:
+        self_managed_pipx.source_interpreter = recorded
+        self_managed_pipx.write()
+        capsys.readouterr()
+        assert not run_pipx_cli(["list", "--json"])
+        return json.loads(capsys.readouterr().out)["venvs"]["pipx"]["metadata"]["source_interpreter"]
+
+    return export
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        pytest.param(Path("bootstrap", "bin", "python3"), id="removed-bootstrap"),
+        pytest.param(Path("/bin/sh"), id="other-file"),
+    ],
+)
+def test_list_json_drops_self_managed_interpreter_not_backing_the_venv(
+    exported_self_managed_interpreter: Callable[[Path], dict[str, str] | None], tmp_path: Path, recorded: Path
+) -> None:
+    assert exported_self_managed_interpreter(tmp_path / recorded) is None
+
+
+@SKIP_IF_WINDOWS
+def test_list_json_keeps_self_managed_interpreter_backing_the_venv(
+    exported_self_managed_interpreter: Callable[[Path], dict[str, str] | None],
+) -> None:
+    backing: Final[Path] = (CTX.venvs / "pipx" / "bin" / "python").resolve()
+
+    assert exported_self_managed_interpreter(backing) == {"__type__": "Path", "__Path__": str(backing)}
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_short(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
-    assert not run_pipx_cli(["install", PKG["pylint"]["spec"]])
-    captured = capsys.readouterr()
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"]])
+    capsys.readouterr()
 
     assert not run_pipx_cli(["list", "--short"])
     captured = capsys.readouterr()
 
     assert "pycowsay 0.0.0.2" in captured.out
-    assert "pylint 3.0.4" in captured.out
+    assert "isort 5.6.4" in captured.out
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected"),
+    [
+        pytest.param(["--include-injected"], "isort 5.6.4\nblack 22.8.0 (injected in venv isort)\n", id="injected"),
+        pytest.param([], "isort 5.6.4\n", id="main-only"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_short_injected(capsys: pytest.CaptureFixture[str], extra_args: list[str], expected: str) -> None:
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"]])
+    assert not run_pipx_cli(["inject", "isort", PKG["black"]["spec"]])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list", "--short", *extra_args])
+
+    assert capsys.readouterr().out == expected
 
 
 @pytest.mark.parametrize("option", [pytest.param("--short", id="short"), pytest.param("--pinned", id="pinned")])
@@ -245,33 +348,33 @@ def test_list_json_rejects_human_filter(
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_selected_package_text(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
-    assert not run_pipx_cli(["install", PKG["pylint"]["spec"]])
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"]])
     capsys.readouterr()
 
     assert not run_pipx_cli(["list", "pycowsay"])
 
     captured = capsys.readouterr()
-    assert ("package pycowsay 0.0.0.2," in captured.out, "package pylint" in captured.out) == (True, False)
+    assert ("package pycowsay 0.0.0.2," in captured.out, "package isort" in captured.out) == (True, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_selected_packages_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
-    assert not run_pipx_cli(["install", PKG["pylint"]["spec"]])
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"]])
     capsys.readouterr()
 
-    assert not run_pipx_cli(["list", "pycowsay", "pylint", "--json"])
+    assert not run_pipx_cli(["list", "pycowsay", "isort", "--json"])
 
-    assert sorted(json.loads(capsys.readouterr().out)["venvs"]) == ["pycowsay", "pylint"]
+    assert sorted(json.loads(capsys.readouterr().out)["venvs"]) == ["isort", "pycowsay"]
 
 
 @pytest.mark.parametrize(
     "packages",
     [
-        pytest.param(["pylint"], id="single"),
-        pytest.param(["pylint", "pylint"], id="repeated"),
-        pytest.param(["pylint", "PyLint"], id="mixed-case"),
-        pytest.param(["pylint", "pylint==3.0.4"], id="with-specifier"),
+        pytest.param(["isort"], id="single"),
+        pytest.param(["isort", "isort"], id="repeated"),
+        pytest.param(["isort", "ISort"], id="mixed-case"),
+        pytest.param(["isort", "isort==5.6.4"], id="with-specifier"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -280,12 +383,12 @@ def test_list_selected_package_short(
     packages: list[str],
 ) -> None:
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
-    assert not run_pipx_cli(["install", PKG["pylint"]["spec"]])
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"]])
     capsys.readouterr()
 
     assert not run_pipx_cli(["list", *packages, "--short"])
 
-    assert capsys.readouterr().out == "pylint 3.0.4\n"
+    assert capsys.readouterr().out == "isort 5.6.4\n"
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -295,19 +398,136 @@ def test_list_selected_package_with_suffix(capsys: pytest.CaptureFixture[str]) -
 
     assert not run_pipx_cli(["list", "pycowsay@1", "--short"])
 
-    assert capsys.readouterr().out == "pycowsay 0.0.0.2\n"
+    assert capsys.readouterr().out == "pycowsay@1 0.0.0.2\n"
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [
+        pytest.param("--short", "pycowsay 0.0.0.2\npycowsay@1 0.0.0.2\n", id="short"),
+        pytest.param("--pinned", "pycowsay@1 0.0.0.2\n", id="pinned"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_names_suffixed_environment(capsys: pytest.CaptureFixture[str], flag: str, expected: str) -> None:
+    assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
+    assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"], "--suffix=@1"])
+    assert not run_pipx_cli(["pin", "pycowsay@1"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list", flag])
+
+    assert capsys.readouterr().out == expected
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected_snippets"),
+    [
+        pytest.param(
+            ["--include-injected"],
+            (
+                r"1.0\t",
+                r"2.0\t",
+                r"h\t",
+                r"man1/demo\t.1",
+                r"bash-completion/completions/demo\t",
+            ),
+            id="text",
+        ),
+        pytest.param(["--short", "--include-injected"], (r"1.0\t", r"2.0\t"), id="short"),
+        pytest.param(["--pinned", "--include-injected"], (r"1.0\t", r"2.0\t"), id="pinned"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_escapes_control_characters_in_metadata(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, flags: list[str], expected_snippets: tuple[str, ...]
+) -> None:
+    assert not run_pipx_cli(["install", str(write_wheel(tmp_path, "demo_app", "1.0"))])
+    assert not run_pipx_cli(["inject", "demo-app", str(write_wheel(tmp_path, "helper_lib", "2.0"))])
+    assert not run_pipx_cli(["pin", "demo-app"])
+
+    metadata_path: Final[Path] = CTX.venvs / "demo-app" / PIPX_INFO_FILENAME
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["main_package"]["package_version"] = "1.0\t"
+    metadata["main_package"]["apps"] = ["demo_app", "h\t"]
+    metadata["main_package"]["man_pages"] = ["man1/demo\t.1"]
+    metadata["main_package"]["completions"] = ["bash-completion/completions/demo\t"]
+    metadata["injected_packages"]["helper_lib"]["package_version"] = "2.0\t"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list", *flags])
+    list_out: Final[str] = capsys.readouterr().out
+
+    assert ("\t" in list_out, all(snippet in list_out for snippet in expected_snippets)) == (False, True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_json_preserves_metadata_values_as_json(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    assert not run_pipx_cli(["install", str(write_wheel(tmp_path, "demo_app", "1.0"))])
+    metadata_path: Final[Path] = CTX.venvs / "demo-app" / PIPX_INFO_FILENAME
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["main_package"]["package_version"] = "1.0\t"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list", "--json"])
+    raw_out: Final[str] = capsys.readouterr().out
+
+    assert (
+        "\t" in raw_out,
+        json.loads(raw_out)["venvs"]["demo-app"]["metadata"]["main_package"]["package_version"],
+    ) == (False, "1.0\t")
+
+
+@pytest.mark.parametrize("flag", [pytest.param("--short", id="short"), pytest.param("--pinned", id="pinned")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_keeps_unsuffixed_package_spelling(capsys: pytest.CaptureFixture[str], tmp_path: Path, flag: str) -> None:
+    assert not run_pipx_cli(["install", str(write_wheel(tmp_path, "demo_app", "1"))])
+    assert not run_pipx_cli(["pin", "demo_app"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list", flag])
+
+    assert capsys.readouterr().out == "demo_app 1\n"
+
+
+@pytest.mark.parametrize("flag", [pytest.param("--short", id="short"), pytest.param("--pinned", id="pinned")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_legacy_suffixed_environment(capsys: pytest.CaptureFixture[str], flag: str) -> None:
+    assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"], "--suffix=@pycowsay"])
+    mock_legacy_venv("pycowsay@pycowsay", metadata_version="0.1")
+    assert not run_pipx_cli(["pin", "pycowsay@pycowsay"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list", flag])
+
+    assert capsys.readouterr().out == "pycowsay@pycowsay 0.0.0.2\n"
+
+
+@pytest.mark.parametrize("flag", [pytest.param("--short", id="short"), pytest.param("--pinned", id="pinned")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_injected_in_suffixed_environment(capsys: pytest.CaptureFixture[str], flag: str) -> None:
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"], "--suffix=@1"])
+    assert not run_pipx_cli(["inject", "isort@1", PKG["black"]["spec"]])
+    assert not run_pipx_cli(["pin", "isort@1"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list", flag, "--include-injected"])
+
+    assert capsys.readouterr().out == "isort@1 5.6.4\nblack 22.8.0 (injected in venv isort@1)\n"
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_selected_package_pinned(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
-    assert not run_pipx_cli(["install", PKG["pylint"]["spec"]])
-    assert not run_pipx_cli(["pin", "pylint"])
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"]])
+    assert not run_pipx_cli(["pin", "isort"])
     capsys.readouterr()
 
-    assert not run_pipx_cli(["list", "pylint", "--pinned"])
+    assert not run_pipx_cli(["list", "isort", "--pinned"])
 
-    assert capsys.readouterr().out == "pylint 3.0.4\n"
+    assert capsys.readouterr().out == "isort 5.6.4\n"
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -315,7 +535,9 @@ def test_list_rejects_missing_selected_package(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert run_pipx_cli(["list", "missing"])
-    assert capsys.readouterr().err.endswith("venv for 'missing' was not found. Was 'missing' installed with pipx?\n")
+    assert capsys.readouterr().err.endswith(
+        "pipx has no venv for 'missing'; run 'pipx list' to see the installed packages\n"
+    )
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -325,19 +547,19 @@ def test_list_injected_apps_without_symlinks(
 ) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
-    assert not run_pipx_cli(["inject", "pycowsay", PKG["pylint"]["spec"], "--include-apps"])
+    assert not run_pipx_cli(["inject", "pycowsay", PKG["isort"]["spec"], "--include-apps"])
     capsys.readouterr()
 
     assert not run_pipx_cli(["list", "--include-injected"])
 
-    assert f"    - {PKG['pylint']['apps'][0]}" in capsys.readouterr().out.splitlines()
+    assert f"    - {PKG['isort']['apps'][0]}" in capsys.readouterr().out.splitlines()
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_waits_for_install(tmp_path: Path) -> None:
-    release = tmp_path / "release"
+    release: Final[Path] = tmp_path / "release"
     with _install_paused_under_lock(tmp_path, "slow-app", release) as install:
-        listed = _start_pipx("list", "--short")
+        listed: Final[subprocess.Popen[str]] = _start_pipx("list", "--short")
         # the install cannot progress until release, so a list that honours the lock is still running
         with pytest.raises(subprocess.TimeoutExpired):
             listed.wait(timeout=1)
@@ -353,26 +575,82 @@ def test_list_waits_for_install(tmp_path: Path) -> None:
     )
 
 
+@contextmanager
+def _install_paused_under_lock(
+    tmp_path: Path, name: str, release: Path
+) -> Generator[subprocess.Popen[str], None, None]:
+    entered: Final[Path] = tmp_path / f"{name}-entered"
+    # the wheel's .pth imports its module whenever the environment's python starts, and pipx starts it to inspect the
+    # new environment while holding the lock
+    pause: Final[str] = (
+        "from pathlib import Path\n"
+        "from time import sleep\n"
+        f"Path({str(entered)!r}).touch()\n"
+        f"while not Path({str(release)!r}).exists():\n"
+        "    sleep(0.01)\n"
+    )
+    install: Final[subprocess.Popen[str]] = _start_pipx(
+        "install", str(_create_wheel(tmp_path, name, pause)), "--skip-maintenance"
+    )
+    try:
+        while not entered.exists():
+            if install.poll() is not None:
+                pytest.fail(f"install exited before pausing under its lock: {install.communicate()!r}")
+            time.sleep(0.01)  # simplint: ignore[sleep-in-test]  # poll the subprocess marker
+        yield install
+    finally:
+        release.touch()
+        if install.returncode is None:
+            install.communicate()
+
+
+def _create_wheel(tmp_path: Path, name: str, module_prefix: str = "") -> Path:
+    # a prebuilt wheel skips the isolated build a project directory needs, which takes seconds on Windows
+    module: Final[str] = name.replace("-", "_")
+    dist_info: Final[str] = f"{module}-1.dist-info"
+    with zipfile.ZipFile(wheel := tmp_path / f"{module}-1-py3-none-any.whl", "w") as archive:
+        for path, content in {
+            f"{module}.py": f"{module_prefix}def main() -> None:\n    print({name!r})\n",
+            f"{module}.pth": f"import {module}\n",
+            f"{dist_info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1\n",
+            f"{dist_info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            f"{dist_info}/entry_points.txt": f"[console_scripts]\n{name} = {module}:main\n",
+            f"{dist_info}/RECORD": "",
+        }.items():
+            archive.writestr(path, content)
+    return wheel
+
+
+def _start_pipx(*args: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-m", "pipx", *args],
+        env=pipx_subprocess_env(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_does_not_wait_for_other_environment(tmp_path: Path) -> None:
     with _install_paused_under_lock(tmp_path, "blocked-app", tmp_path / "release") as blocked_install:
-        installed = subprocess.run(
+        installed: Final[subprocess.CompletedProcess[str]] = subprocess.run(
             [
                 sys.executable,
                 "-m",
                 "pipx",
                 "install",
-                str(_create_package(tmp_path, "other-app")),
+                str(_create_wheel(tmp_path, "other-app")),
                 "--skip-maintenance",
             ],
-            env=_subprocess_env(),
+            env=pipx_subprocess_env(),
             capture_output=True,
             text=True,
             check=False,
         )
-        blocked_returncode = blocked_install.poll()
+        blocked_returncode: Final[int | None] = blocked_install.poll()
 
-    assert (installed.returncode, blocked_returncode, (paths.ctx.venvs / "other-app").is_dir()) == (0, None, True), (
+    assert (installed.returncode, blocked_returncode, (CTX.venvs / "other-app").is_dir()) == (0, None, True), (
         installed.stdout,
         installed.stderr,
     )
@@ -380,65 +658,49 @@ def test_install_does_not_wait_for_other_environment(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("pipx_temp_env", "mocked_github_api")
 def test_list_standalone_interpreter(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    def which(_name: str) -> None:
-        return None
-
-    monkeypatch.setattr(shutil, "which", which)
-
-    major = sys.version_info.major
-    minor = sys.version_info.minor
-    target_python = f"{major}.{minor}"
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
 
     assert not run_pipx_cli([
         "install",
         "--fetch-python=missing",
         "--python",
-        target_python,
+        f"{sys.version_info.major}.{sys.version_info.minor}",
         PKG["pycowsay"]["spec"],
     ])
-    captured = capsys.readouterr()
+    capsys.readouterr()
 
     assert not run_pipx_cli(["list"])
-    captured = capsys.readouterr()
 
-    assert "standalone" in captured.out
+    assert "standalone" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [
+        pytest.param([], id="default"),
+        pytest.param(["--skip-maintenance"], id="skip-maintenance"),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_list_does_not_trigger_maintenance() -> None:
+def test_list_does_not_trigger_maintenance(flags: list[str]) -> None:
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
-    assert not run_pipx_cli(["install", PKG["pylint"]["spec"]])
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"]])
+    now: Final[float] = time.time()
+    shared_libs.SHARED_LIBS.create(verbose=True, pip_args=[])
+    shared_libs.SHARED_LIBS.has_been_updated_this_run = False
+    os.utime(shared_libs.SHARED_LIBS.pip_path, (now, -SHARED_LIBS_MAX_AGE_SEC - 5 * 60 + now))
+    assert shared_libs.SHARED_LIBS.needs_upgrade
 
-    now = time.time()
-    shared_libs.shared_libs.create(verbose=True, pip_args=[])
-    shared_libs.shared_libs.has_been_updated_this_run = False
+    run_pipx_cli(["list", *flags])
 
-    access_time = now  # this can be anything
-    os.utime(
-        shared_libs.shared_libs.pip_path,
-        (access_time, -shared_libs.SHARED_LIBS_MAX_AGE_SEC - 5 * 60 + now),
-    )
-    assert shared_libs.shared_libs.needs_upgrade
-    run_pipx_cli(["list"])
-    assert not shared_libs.shared_libs.has_been_updated_this_run
-    assert shared_libs.shared_libs.needs_upgrade
-
-    os.utime(
-        shared_libs.shared_libs.pip_path,
-        (access_time, -shared_libs.SHARED_LIBS_MAX_AGE_SEC - 5 * 60 + now),
-    )
-    shared_libs.shared_libs.has_been_updated_this_run = False
-    assert shared_libs.shared_libs.needs_upgrade
-    run_pipx_cli(["list", "--skip-maintenance"])
-    assert not shared_libs.shared_libs.has_been_updated_this_run
-    assert shared_libs.shared_libs.needs_upgrade
+    assert (shared_libs.SHARED_LIBS.has_been_updated_this_run, shared_libs.SHARED_LIBS.needs_upgrade) == (False, True)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_pinned_packages(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
     assert not run_pipx_cli(["install", PKG["black"]["spec"]])
-    captured = capsys.readouterr()
+    capsys.readouterr()
 
     assert not run_pipx_cli(["pin", "black"])
     assert not run_pipx_cli(["list", "--pinned"])
@@ -450,95 +712,41 @@ def test_list_pinned_packages(capsys: pytest.CaptureFixture[str]) -> None:
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_pinned_packages_include_injected(capsys: pytest.CaptureFixture[str]) -> None:
-    assert not run_pipx_cli(["install", PKG["pylint"]["spec"], PKG["nox"]["spec"]])
-    assert not run_pipx_cli(["inject", "pylint", PKG["black"]["spec"]])
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"], PKG["nox"]["spec"]])
+    assert not run_pipx_cli(["inject", "isort", PKG["black"]["spec"]])
 
-    assert not run_pipx_cli(["pin", "pylint"])
+    assert not run_pipx_cli(["pin", "isort"])
     assert not run_pipx_cli(["pin", "nox"])
-
-    captured = capsys.readouterr()
+    capsys.readouterr()
 
     assert not run_pipx_cli(["list", "--pinned", "--include-injected"])
 
     captured = capsys.readouterr()
 
     assert "nox 2023.4.22" in captured.out
-    assert "pylint 3.0.4" in captured.out
-    assert "black 22.8.0 (injected in venv pylint)" in captured.out
+    assert "isort 5.6.4" in captured.out
+    assert "black 22.8.0 (injected in venv isort)" in captured.out
 
 
+@pytest.mark.usefixtures("pipx_ultra_temp_env")
 def test_list_installed_packages_error(tmp_path: Path, fake_process: FakeProcess) -> None:
-    fake_venv = venv.Venv(tmp_path / "fake_venv")
-    pip_list_args = [str(fake_venv.python_path), "-m", "pip", "list", "--format=json"]
+    (tmp_path / "fake_venv").mkdir()
+    (tmp_path / "fake_venv" / "pyvenv.cfg").touch()
+    fake_venv: Final[venv.Venv] = venv.Venv(tmp_path / "fake_venv")
+    shared_python: Final[Path] = shared_libs.SHARED_LIBS.python_path
+    shared_python.parent.mkdir(parents=True)
+    shared_python.touch()
 
-    fake_process.register(pip_list_args, returncode=1, stderr="unit test stderr")
+    fake_process.register(
+        [str(fake_venv.python_path), "-m", "pip", "list", "--format=json"], returncode=1, stderr="unit test stderr"
+    )
+    fake_process.register([str(shared_python), "-c", "from pip._internal.cli.main import main"])
 
     with pytest.raises(PipxError) as excinfo:
         fake_venv.list_installed_packages()
 
-    # Collapse the wrapping pipx_wrap applies on render so we can assert on substrings.
-    rendered = " ".join(str(excinfo.value).split())
+    # pipx_wrap breaks the message into lines on render
+    rendered: Final[str] = " ".join(str(excinfo.value).split())
     assert "Failed to execute" in rendered
     assert "Process exited with return code 1" in rendered
     assert "unit test stderr" in rendered
-
-
-@contextmanager
-def _install_paused_under_lock(
-    tmp_path: Path, name: str, release: Path
-) -> Generator[subprocess.Popen[str], None, None]:
-    entered = tmp_path / f"{name}-entered"
-    # name resolution builds the project once in a throwaway venv before taking any lock, so pause only in the real one
-    pause = (
-        "import sys\n"
-        "from pathlib import Path\n"
-        "from time import sleep\n"
-        f"if Path(sys.prefix).name == {name!r}:\n"
-        f"    Path({str(entered)!r}).touch()\n"
-        f"    while not Path({str(release)!r}).exists():\n"
-        "        sleep(0.01)\n"
-    )
-    install = _start_pipx("install", str(_create_package(tmp_path, name, pause)), "--skip-maintenance")
-    try:
-        while not entered.exists():
-            if install.poll() is not None:
-                pytest.fail(f"install exited before pausing under its lock: {install.communicate()!r}")
-            time.sleep(0.01)
-        yield install
-    finally:
-        release.touch()
-        if install.returncode is None:
-            install.communicate()
-
-
-def _create_package(tmp_path: Path, name: str, setup_prefix: str = "") -> Path:
-    package_dir = tmp_path / name
-    package_dir.mkdir()
-    module = name.replace("-", "_")
-    (package_dir / "setup.py").write_text(
-        f"{setup_prefix}from setuptools import setup\n"
-        f"setup(name={name!r}, version='1', py_modules=[{module!r}], "
-        f"entry_points={{'console_scripts': [{f'{name}={module}:main'!r}]}})\n",
-        encoding="utf-8",
-    )
-    (package_dir / f"{module}.py").write_text(f"def main() -> None:\n    print({name!r})\n", encoding="utf-8")
-    return package_dir
-
-
-def _start_pipx(*args: str) -> subprocess.Popen[str]:
-    return subprocess.Popen(
-        [sys.executable, "-m", "pipx", *args],
-        env=_subprocess_env(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-
-
-def _subprocess_env() -> dict[str, str]:
-    return os.environ | {
-        "PIPX_BIN_DIR": str(paths.ctx.bin_dir),
-        "PIPX_HOME": str(paths.ctx.home),
-        "PIPX_MAN_DIR": str(paths.ctx.man_dir),
-        "PIPX_SHARED_LIBS": str(paths.ctx.shared_libs),
-    }

@@ -3,7 +3,17 @@
 #######################
 
 pipx has no user configuration file. Every setting is an environment variable, all of them optional. Run ``pipx
-environment`` to print the resolved value of each one on your system.
+environment`` to print each variable as set in your environment, followed by the values pipx derives from them.
+
+With ``pipx environment --value VARIABLE`` (or ``-V``), pipx prints the value it computes for a variable that the full
+output lists under ``Derived values``: the read-only values below, and the settable paths and flags pipx resolves, such
+as ``PIPX_HOME`` and ``PIPX_BIN_DIR``. For any other variable it prints the raw environment value, or an empty line when
+the variable is unset, even if pipx applies a default; the tables below list each default. To read what pipx applies
+instead:
+
+- for ``PIPX_DEFAULT_BACKEND``, query ``PIPX_RESOLVED_BACKEND``, the backend new environments get;
+- for a ``PIPX_GLOBAL_*`` path outside Windows, add ``--global`` and query the name without ``GLOBAL_``, for example
+  ``pipx environment --global --value PIPX_BIN_DIR`` (``--global`` does not exist on Windows).
 
 *******************
  Settable variables
@@ -33,12 +43,15 @@ environment`` to print the resolved value of each one on your system.
     - - ``PIPX_GLOBAL_COMPLETION_DIR``
       - Shell completion directory for global installs. Default: ``/usr/local/share``.
     - - ``PIPX_SHARED_LIBS``
-      - Override the shared libraries directory. Default: ``$PIPX_HOME/shared``.
+      - Override the shared libraries directory. pipx ignores it with ``--global``. Default: ``$PIPX_HOME/shared``.
     - - ``PIPX_DEFAULT_PYTHON``
-      - Python interpreter used when ``--python`` is not passed. Default: the interpreter running pipx
-        (``sys.executable``).
+      - Python interpreter used when ``--python`` is not passed: a path, a command name on ``PATH`` (``python3.12``),
+        or a version (``3.12``) resolved like ``--python``, without downloading an interpreter. Default: the interpreter
+        running pipx (``sys.executable``); on Windows,
+        unless pipx runs inside a venv, the ``py`` launcher's default Python or ``python`` on ``PATH``.
     - - ``PIPX_DEFAULT_BACKEND``
-      - Backend for new venvs, ``pip`` or ``uv``. Default: ``uv`` when uv is available, else ``pip``.
+      - Backend for new venvs, ``pip`` or ``uv``. Default: ``uv`` when `uv <https://docs.astral.sh/uv/>`_ 0.9.17 or
+        newer is available, else ``pip``.
     - - ``PIPX_COOLDOWN``
       - Default for ``--cooldown``: ignore index artifacts uploaded fewer than this many days ago, on ``install``,
         ``install-all``, ``inject``, ``upgrade``, ``upgrade-all`` and ``run``. An explicit ``--cooldown`` wins, and
@@ -50,30 +63,46 @@ environment`` to print the resolved value of each one on your system.
     - - ``PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE``
       - Set to a truthy value to skip automatic shared library upgrades. Default: unset.
     - - ``PIPX_USE_EMOJI``
-      - Set to a falsy value to disable emoji output. Default: enabled when the terminal encoding supports the emoji
-        glyphs.
+      - Set to ``1``, ``y``, ``yes``, ``t``, ``true``, or ``on`` (case-insensitive) to force emoji output; any other
+        value disables it. Default: enabled when the stderr encoding supports the emoji glyphs.
     - - ``PIPX_MAX_LOGS``
-      - Number of log files to keep in the log directory. Default: ``10``.
+      - Number of command logs to keep in the log directory, counting the current command's; `pip
+        <https://pip.pypa.io>`_ and ``uv`` error logs share a separate limit of the same size. ``0`` acts like ``1``.
+        pipx keeps the logs of commands still running. Default: ``10``.
 
 .. note::
 
-    ``USE_EMOJI`` (unprefixed) is honored as a fallback when ``PIPX_USE_EMOJI`` is unset.
+    pipx falls back to ``USE_EMOJI`` (unprefixed) when ``PIPX_USE_EMOJI`` is unset.
 
 .. note::
 
-    pipx forwards the standard ``PIP_*`` environment variables (for example ``PIP_INDEX_URL``) to pip. See
-    :doc:`Troubleshoot <../how-to/troubleshoot>` if pip behaves unexpectedly.
+    pipx forwards the standard ``PIP_*`` environment variables (for example ``PIP_INDEX_URL``) to ``pip``, except that
+    it forces ``PIP_USER=0`` and ``PIP_DISABLE_PIP_VERSION_CHECK=1``, drops ``PIP_TARGET``, and defaults
+    ``PIP_KEYRING_PROVIDER`` to ``subprocess``. See :doc:`Troubleshoot <../how-to/troubleshoot>` if ``pip`` behaves
+    unexpectedly.
+
+    For package installs and outdated checks, pip runs from the pipx home. Relative locations in installer variables
+    such as ``PIP_FIND_LINKS``, ``PIP_CONFIG_FILE`` and ``UV_INDEX`` resolve from the directory where you ran pipx.
+    An explicit uv working directory changes that base. uv resolves bare index names against its configuration and the
+    caller’s directory. Use absolute paths inside configuration and requirements files.
 
 Legacy fallback home
 ====================
 
 If a legacy home directory already exists on disk, pipx keeps its virtual environments there instead of the
-``PIPX_HOME`` default: ``~/.local/pipx`` on any platform, and ``~\pipx`` on Windows. These are used only when present
+``PIPX_HOME`` default: ``~/.local/pipx`` on any platform, and ``~\pipx`` on Windows. pipx uses them only when present
 and when ``PIPX_HOME`` is unset. See :doc:`Configure paths <../how-to/configure-paths>` to migrate off them.
 
-On Unix, a pipx installation that manages itself recovers ``PIPX_HOME``, ``PIPX_BIN_DIR``, and ``PIPX_DEFAULT_PYTHON``
-from its own virtual environment when those variables are unset, so later shells stay attached to the same
-installation.
+On Unix, a pipx installation that manages itself recovers ``PIPX_HOME`` and ``PIPX_DEFAULT_PYTHON`` from its own
+virtual environment when those variables are unset, and ``PIPX_BIN_DIR`` when pipx was launched through its exposed
+link, so later shells stay attached to the same installation.
+
+A pipx installed with ``--global`` lives in the global home (``PIPX_GLOBAL_HOME``, ``/opt/pipx`` by default) and
+recovers only ``PIPX_DEFAULT_PYTHON``: without ``--global`` it uses the per-user defaults, with ``--global`` the global
+ones. With a custom ``PIPX_GLOBAL_HOME``, every user who runs that pipx must set it; otherwise pipx treats the global
+home as their own ``PIPX_HOME``. pipx recovers
+``PIPX_DEFAULT_PYTHON`` only while the recorded interpreter still resolves to the one its environment runs on; it
+ignores a record left pointing into a removed bootstrap environment and falls back to its own interpreter.
 
 *******************************
  Derived (read-only) values
@@ -101,8 +130,8 @@ platform; they are reported, not set.
     - - ``PIPX_RESOLVED_BACKEND``
       - Backend pipx resolved for new venvs (``pip`` or ``uv``).
     - - ``PIPX_BACKEND_SOURCE``
-      - Where the resolved backend came from (CLI flag, environment, or auto-detection).
+      - Where the resolved backend came from: ``env``, ``auto-bundled``, ``auto-path``, or ``auto-pip``.
     - - ``PIPX_UV_BINARY``
-      - Path to the uv binary pipx would use, or empty when none is found.
+      - Path to the ``uv`` binary pipx would use, or empty when it finds none.
     - - ``UV_CACHE_DIR``
-      - Value of ``UV_CACHE_DIR`` in the environment, passed through to uv.
+      - Value of ``UV_CACHE_DIR`` in the environment, passed through to ``uv``.

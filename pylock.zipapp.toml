@@ -1,0 +1,232 @@
+lock-version = "1.0"
+environments = [
+    "python_version == \"3.11\" and sys_platform == \"linux\" and platform_machine == \"x86_64\"",
+    "python_version == \"3.11\" and sys_platform == \"win32\" and platform_machine == \"AMD64\"",
+    "python_version == \"3.11\" and sys_platform == \"darwin\" and platform_machine == \"arm64\"",
+]
+requires-python = ">=3.11"
+dependency-groups = [
+    "project-runtime",
+]
+default-groups = [
+    "project-runtime",
+]
+created-by = "nab"
+
+[[packages]]
+name = "argcomplete"
+version = "3.8.0"
+marker = "\"project-runtime\" in dependency_groups"
+requires-python = ">=3.10"
+index = "https://pypi.org/simple/"
+
+[packages.sdist]
+name = "argcomplete-3.8.0.tar.gz"
+upload-time = 2026-11-22T04:11:04.043227+00:00
+url = "https://files.pythonhosted.org/packages/19/0d/ca63f1b8b706c70590d0a4acc9c3c94ea8ed4dd9c83b4f7af195868abe76/argcomplete-3.8.0.tar.gz"
+size = 82835
+
+[packages.sdist.hashes]
+sha256 = "0114d634013e11ac92cc329b3a7d886c3506e98ddc7bb23c99b1782aacc8b8bd"
+
+[[packages.wheels]]
+name = "argcomplete-3.8.0-py3-none-any.whl"
+upload-time = 2026-11-22T04:11:02.931024+00:00
+url = "https://files.pythonhosted.org/packages/bb/4e/13adf25ba197e8b9abf9d99836e5346560b6467d9aa9cace98dddabd5450/argcomplete-3.8.0-py3-none-any.whl"
+size = 45456
+
+[packages.wheels.hashes]
+sha256 = "1fcc7b143e22a22b04629773a40751fb78976bc9cc0912f1fef6c70b51b48ef9"
+
+[[packages]]
+name = "click"
+version = "8.5.1"
+marker = "\"project-runtime\" in dependency_groups"
+requires-python = ">=3.10"
+index = "https://pypi.org/simple/"
+
+[packages.sdist]
+name = "click-8.5.1.tar.gz"
+upload-time = 2026-11-06T17:37:01.021167+00:00
+url = "https://files.pythonhosted.org/packages/45/37/edbf1b0707709013c0cf2e8317e03d97ed29bf4cac709fe328904ae92a38/click-8.5.1.tar.gz"
+size = 399151
+
+[packages.sdist.hashes]
+sha256 = "9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4"
+
+[[packages.wheels]]
+name = "click-8.5.1-py3-none-any.whl"
+upload-time = 2026-11-06T17:36:59.287013+00:00
+url = "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl"
+size = 126163
+
+[packages.wheels.hashes]
+sha256 = "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37"
+
+[[packages]]
+name = "colorama"
+version = "0.4.6"
+marker = "\"project-runtime\" in dependency_groups and sys_platform == \"win32\""
+requires-python = "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,!=3.6.*,>=2.7"
+index = "https://pypi.org/simple/"
+
+[packages.sdist]
+name = "colorama-0.4.6.tar.gz"
+upload-time = 2022-10-25T02:36:22.414799+00:00
+url = "https://files.pythonhosted.org/packages/d8/53/6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4/colorama-0.4.6.tar.gz"
+size = 27697
+
+[packages.sdist.hashes]
+sha256 = "08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44"
+
+[[packages.wheels]]
+name = "colorama-0.4.6-py2.py3-none-any.whl"
+upload-time = 2022-10-25T02:36:20.889702+00:00
+url = "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl"
+size = 25335
+
+[packages.wheels.hashes]
+sha256 = "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
+
+[[packages]]
+name = "filelock"
+version = "4.3.1"
+marker = "\"project-runtime\" in dependency_groups"
+requires-python = ">=3.11"
+index = "https://pypi.org/simple/"
+
+[packages.sdist]
+name = "filelock-4.3.1.tar.gz"
+upload-time = 2026-11-23T18:01:13.656463+00:00
+url = "https://files.pythonhosted.org/packages/e6/86/a5b9ec254b90efb180e390e31a4fa50a93b714d6e4174fa9a4ee25607159/filelock-4.3.1.tar.gz"
+size = 742330
+
+[packages.sdist.hashes]
+sha256 = "4c5ee627c401f1863ac6a0de9a14a28d3bb5f8c730b45e2fd6e5dbc79cf34b9e"
+
+[[packages.wheels]]
+name = "filelock-4.3.1-py3-none-any.whl"
+upload-time = 2026-11-23T18:01:12.261346+00:00
+url = "https://files.pythonhosted.org/packages/53/7b/678c8fbd372ff96375ac0bbdd20b78f20ef8ba6ca5966c49548fa5886557/filelock-4.3.1-py3-none-any.whl"
+size = 244559
+
+[packages.wheels.hashes]
+sha256 = "79e43df8e9fe509cd83a3899a7c186c8077cbbe4d200a1ed3705c2f3bb6bc487"
+
+[[packages]]
+name = "packaging"
+version = "26.4"
+marker = "\"project-runtime\" in dependency_groups"
+requires-python = ">=3.10"
+index = "https://pypi.org/simple/"
+
+[packages.sdist]
+name = "packaging-26.4.tar.gz"
+upload-time = 2026-11-23T21:44:11.152574+00:00
+url = "https://files.pythonhosted.org/packages/c3/75/ffb1dc0ed12352139fb4ca0e3fde4325a23e3d0f3f40efe89717bc4f557b/packaging-26.4.tar.gz"
+size = 355877
+
+[packages.sdist.hashes]
+sha256 = "c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a"
+
+[[packages.wheels]]
+name = "packaging-26.4-py3-none-any.whl"
+upload-time = 2026-11-23T21:44:09.531657+00:00
+url = "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl"
+size = 140049
+
+[packages.wheels.hashes]
+sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+
+[[packages]]
+name = "platformdirs"
+version = "4.14.8"
+marker = "\"project-runtime\" in dependency_groups"
+requires-python = ">=3.11"
+index = "https://pypi.org/simple/"
+
+[packages.sdist]
+name = "platformdirs-4.14.8.tar.gz"
+upload-time = 2026-11-20T08:14:52.630328+00:00
+url = "https://files.pythonhosted.org/packages/71/18/0b0d99f5bf164f04a7a9534c3dbdbe4d5fd2b382667685ad40c192c4d3d1/platformdirs-4.14.8.tar.gz"
+size = 87203
+
+[packages.sdist.hashes]
+sha256 = "96893d686e84e9e6f358a9ea41a8de544df66dbf2ba6cda250e7dc73acf85b9b"
+
+[[packages.wheels]]
+name = "platformdirs-4.14.8-py3-none-any.whl"
+upload-time = 2026-11-20T08:14:51.306619+00:00
+url = "https://files.pythonhosted.org/packages/5b/be/373cc7341f53bfd3acba3e5db62433fd960a45fcf73ad64a5f4d27e74910/platformdirs-4.14.8-py3-none-any.whl"
+size = 94267
+
+[packages.wheels.hashes]
+sha256 = "1e34af590de4d978631b751eb2202f2fee4497537a17c1720b12fcf57b331392"
+
+[[packages]]
+name = "userpath"
+version = "1.9.2"
+marker = "\"project-runtime\" in dependency_groups"
+requires-python = ">=3.7"
+dependencies = [
+    { name = "click" },
+]
+index = "https://pypi.org/simple/"
+
+[packages.sdist]
+name = "userpath-1.9.2.tar.gz"
+upload-time = 2024-02-29T21:39:08.742371+00:00
+url = "https://files.pythonhosted.org/packages/d5/b7/30753098208505d7ff9be5b3a32112fb8a4cb3ddfccbbb7ba9973f2e29ff/userpath-1.9.2.tar.gz"
+size = 11140
+
+[packages.sdist.hashes]
+sha256 = "6c52288dab069257cc831846d15d48133522455d4677ee69a9781f11dbefd815"
+
+[[packages.wheels]]
+name = "userpath-1.9.2-py3-none-any.whl"
+upload-time = 2024-02-29T21:39:07.551460+00:00
+url = "https://files.pythonhosted.org/packages/43/99/3ec6335ded5b88c2f7ed25c56ffd952546f7ed007ffb1e1539dc3b57015a/userpath-1.9.2-py3-none-any.whl"
+size = 9065
+
+[packages.wheels.hashes]
+sha256 = "2cbf01a23d655a1ff8fc166dfb78da1b641d1ceabf0fe5f970767d380b14e89d"
+
+[tool.nab]
+nab-version = "0.0.31"
+created-at = 2026-12-01T08:05:37.432762+00:00
+command-line = [
+    "nab",
+    "lock",
+    "--no-cache",
+    "pyproject.toml",
+    "--project-matrix-python",
+    ">=3.11,<3.12",
+    "--project-matrix-platforms",
+    "linux_x86_64",
+    "windows_amd64",
+    "macos_arm64",
+    "--project-matrix-implementations",
+    "cpython",
+    "--output",
+    "pylock.zipapp.toml",
+    "--upgrade",
+]
+input-path = "pyproject.toml"
+mode = "universal"
+python-specifier = ">=3.11,<3.12"
+platforms = [
+    "linux_x86_64",
+    "windows_amd64",
+    "macos_arm64",
+]
+cli-project-overrides = [
+    "--project-matrix-python=>=3.11,<3.12",
+    "--project-matrix-platforms=linux_x86_64 windows_amd64 macos_arm64",
+    "--project-matrix-implementations=cpython",
+]
+
+[tool.nab.validation]
+version = 1
+all-inputs-sha256 = "54b373be5df63a8f7275d7312ba7abebbf7d62993af0d0b79fee7646c36f095a"
+selection-inputs-sha256 = "ec54ef3c7f5350d0dbed7b5905ebe46b70ccdd53792108fd03fa65d828812279"
+contents-sha256 = "9072803716d6bf688a24fddd1ed9861880ebf8b507987cb8794438ea49533fd3"

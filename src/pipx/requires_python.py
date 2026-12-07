@@ -1,63 +1,148 @@
 from __future__ import annotations
 
+from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
+
+__lazy_modules__ = ["packaging.specifiers", "pathlib", "pipx.interpreter", "pipx.subprocess_runner"]
+
 import logging
 import re
+import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
-from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
-from pipx.interpreter import InterpreterResolutionError, find_python_interpreter
-from pipx.util import PipxError, run_subprocess
+from pipx.interpreter import InterpreterResolutionError, absolute_python_path, find_python_interpreter
+from pipx.subprocess_runner import run_subprocess
+from pipx.util import PipxError, which_on_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from subprocess import CompletedProcess
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
-
-# pip prints this and installs nothing; uv installs the package regardless, so the metadata check covers that backend
-_PIP_REJECTION: Final[re.Pattern[str]] = re.compile(
+_REJECTED_CONSTRAINT: Final[re.Pattern[str]] = re.compile(
     r"""
-    requires\ a\ different\ Python:   # pip's wording for a Requires-Python mismatch
-    \s*\S+                            # the interpreter version pip rejected
-    \s*not\ in\ '(?P<constraint>[^']*)'
+    # a requirement the interpreter does not meet, worded as pip words it
+    requires\ a\ different\ Python:\s*\S+\s*not\ in\ '(?P<pip>[^']*)'
+    # a single range the interpreter does not meet, worded as uv words it
+    | current\s+Python\s+version\s+\(\S+\)\s+does\s+not\s+satisfy\s+Python(?P<uv>\S+?),?(?=\s|$)
+    # a list of ranges the interpreter does not meet, one range per line, worded as uv words it
+    | current\s+Python\s+version\s+\(\S+\)\s+does\s+not\s+satisfy\s+all\s+of:\n
+      (?P<uv_union>(?:[ \t]*Python\S+[ \t]*\n?)+)
     """,
     re.VERBOSE,
 )
-# the newest release pipx looks for when a package rules out the default interpreter
-_NEWEST_PYTHON_MINOR: Final[int] = 15
-# scanned to decide whether a minor's range overlaps a constraint; above any real CPython patch count so none is missed
-_MAX_PATCH: Final[int] = 40
+_UV_CONSTRAINT: Final[re.Pattern[str]] = re.compile(r"Python(\S+)")
 
 
 class IncompatiblePythonError(PipxError):
+    """A package whose Python requirement does not match the interpreter.
+
+    :param constraint: the Python requirement the package declares.
+    """
+
     def __init__(self, constraint: SpecifierSet) -> None:
         self.constraint: Final[SpecifierSet] = constraint
         super().__init__(f"This package needs a Python matching {str(constraint)!r}.")
 
 
 def rejected_constraint(backend_output: str) -> SpecifierSet | None:
-    match: Final[re.Match[str] | None] = _PIP_REJECTION.search(backend_output)
+    """Return the Python requirement that an installer rejected, from its output.
+
+    :param backend_output: the output of pip or uv.
+    :returns: the rejected requirement, or None when the output names none.
+    """
+    # pip and uv print these and install nothing; uv only checks lower bounds, so the metadata check covers the rest
+    match: Final[re.Match[str] | None] = _REJECTED_CONSTRAINT.search(backend_output)
     if match is None:
         return None
-    return _parse(match.group("constraint"))
+    if match["uv_union"] is None:
+        return _parse(match["pip"] or match["uv"])
+    # uv splits a constraint with an exclusion, such as >=3.12,!=3.15.*, into ranges any of which will do; a set of
+    # specifiers cannot express that union, so pipx takes the range that holds the newest Python it would pick anyway
+    ranges: Final[list[SpecifierSet]] = [
+        constraint for text in _UV_CONSTRAINT.findall(match["uv_union"]) if (constraint := _parse(text)) is not None
+    ]
+    return next(
+        (constraint for minor in _candidate_versions() for constraint in ranges if _minor_overlaps(constraint, minor)),
+        next(iter(ranges), None),
+    )
 
 
-def unsatisfied_constraint(requires_python: str | None, python_version: str) -> SpecifierSet | None:
-    """The declared constraint when ``python_version`` fails it, otherwise nothing."""
-    if not requires_python or (constraint := _parse(requires_python)) is None:
+def _parse(requires_python: str) -> SpecifierSet | None:
+    try:
+        return SpecifierSet(requires_python)
+    except InvalidSpecifier:
+        _LOGGER.info("Cannot read the Python constraint %r", requires_python)
         return None
-    return None if constraint.contains(python_version, prereleases=True) else constraint
+
+
+def _candidate_versions() -> Iterator[str]:
+    # the newest release pipx looks for when a package rules out the default interpreter
+    newest_python_minor: int = 15
+    return (f"3.{minor}" for minor in range(newest_python_minor, int(MINIMUM_PYTHON_VERSION.split(".")[1]) - 1, -1))
+
+
+def _minor_overlaps(constraint: SpecifierSet, minor: str) -> bool:
+    # no CPython minor has reached 40 patch releases, so the scan misses none
+    return any(constraint.contains(f"{minor}.{patch}", prereleases=True) for patch in range(40))
 
 
 def unsatisfied_by_interpreter(requires_python: str | None, interpreter: str) -> SpecifierSet | None:
-    """The declared constraint when ``interpreter`` fails it, otherwise nothing (unknown version passes)."""
+    """Return the Python requirement that an interpreter does not satisfy.
+
+    :param requires_python: the requirement of the package, or None when it declares none.
+    :param interpreter: the interpreter to check.
+    :returns: the unmet requirement, or None when the interpreter satisfies it or its version is unknown.
+    """
+    # an interpreter whose version pipx cannot read passes
     if (version := _interpreter_version(interpreter)) is None:
         return None
     return unsatisfied_constraint(requires_python, version)
 
 
+def _interpreter_version(interpreter: str) -> str | None:
+    if Path(interpreter).name == interpreter:
+        if (executable := which_on_path(interpreter)) is None:
+            return None
+        interpreter = executable
+    # Python flags cannot isolate a version manager's launcher from project configuration.
+    process: Final[CompletedProcess[str]] = run_subprocess(
+        [
+            absolute_python_path(interpreter),
+            "-I",
+            "-S",
+            "-c",
+            "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))",
+        ],
+        capture_stderr=False,
+        log_stdout=False,
+        run_dir=Path(sys.executable).anchor,
+    )
+    return process.stdout.strip() or None if process.returncode == 0 else None
+
+
+def unsatisfied_constraint(requires_python: str | None, python_version: str) -> SpecifierSet | None:
+    """Return the Python requirement that a version does not satisfy.
+
+    :param requires_python: the requirement of the package, or None when it declares none.
+    :param python_version: the version to check.
+    :returns: the unmet requirement, or None when the version satisfies it.
+    """
+    if not requires_python or (constraint := _parse(requires_python)) is None:
+        return None
+    return None if constraint.contains(python_version, prereleases=True) else constraint
+
+
 def interpreter_for(constraint: SpecifierSet, fetch_python: FetchPythonOptions) -> str:
+    """Return the path of an interpreter that satisfies a Python requirement, installing one when allowed.
+
+    :param constraint: the Python requirement to satisfy.
+    :param fetch_python: when to download a standalone Python that satisfies it.
+    :returns: the path of the interpreter.
+    :raises PipxError: when no supported Python satisfies the requirement, or none is installed and downloads are off.
+    """
     overlapping: Final[list[str]] = [minor for minor in _candidate_versions() if _minor_overlaps(constraint, minor)]
     if not overlapping:
         msg = f"No Python that pipx supports satisfies {str(constraint)!r}."
@@ -83,45 +168,18 @@ def interpreter_for(constraint: SpecifierSet, fetch_python: FetchPythonOptions) 
 
 def _matching_interpreter(minor: str, constraint: SpecifierSet, fetch_python: FetchPythonOptions) -> str | None:
     try:
-        interpreter: Final[str] = find_python_interpreter(minor, fetch_python)
+        interpreter: Final[str] = absolute_python_path(find_python_interpreter(minor, fetch_python))
     except (InterpreterResolutionError, PipxError):
         return None
-    # the resolved interpreter is some patch release of the minor, so the constraint is checked against its real version
-    version: Final[str | None] = _interpreter_version(interpreter)
-    if version is not None and constraint.contains(version, prereleases=True):
+    # the resolved interpreter is some patch release of the minor, so pipx checks the constraint against its own version
+    if (version := _interpreter_version(interpreter)) is not None and constraint.contains(version, prereleases=True):
         _LOGGER.info("Python %s satisfies %s", version, constraint)
         return interpreter
     return None
 
 
-def _minor_overlaps(constraint: SpecifierSet, minor: str) -> bool:
-    return any(constraint.contains(f"{minor}.{patch}", prereleases=True) for patch in range(_MAX_PATCH))
-
-
-def _interpreter_version(interpreter: str) -> str | None:
-    process = run_subprocess(
-        [interpreter, "-c", "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))"],
-        capture_stderr=False,
-        log_stdout=False,
-    )
-    return process.stdout.strip() or None if process.returncode == 0 else None
-
-
-def _candidate_versions() -> Iterator[str]:
-    lowest: Final[int] = int(MINIMUM_PYTHON_VERSION.split(".")[1])
-    for minor in range(_NEWEST_PYTHON_MINOR, lowest - 1, -1):
-        yield f"3.{minor}"
-
-
-def _parse(requires_python: str) -> SpecifierSet | None:
-    try:
-        return SpecifierSet(requires_python)
-    except InvalidSpecifier:
-        _LOGGER.info("Cannot read the Python constraint %r", requires_python)
-        return None
-
-
 __all__ = [
+    "IncompatiblePythonError",
     "interpreter_for",
     "rejected_constraint",
     "unsatisfied_by_interpreter",

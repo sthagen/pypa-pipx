@@ -22,12 +22,37 @@ Inject several at once, from a requirements file, or both:
     $ pipx inject ipython -r useful-packages.txt
     $ pipx inject ipython extra-pkg -r more-packages.txt
 
+Save requirements files as UTF-8. A leading byte order mark is accepted. pipx reads every requirements file before
+installing packages, so an unreadable file stops the command before injection starts.
+
 Scripts can request the versioned result envelope from either command:
 
 .. code-block:: console
 
     $ pipx inject ipython matplotlib --output json
     $ pipx uninject ipython matplotlib --output json
+
+When forcing an injection from a source URL, use ``name @ URL`` if the environment's recorded index lacks the plugin's
+build dependencies. The installer checks the declared name and uses the index configured for the injection.
+
+.. code-block:: console
+
+    $ pipx inject --force ipython 'ipython-tools @ https://example.org/ipython-tools-1.2.0.tar.gz'
+
+****************************************
+ Add an extra to the environment's app
+****************************************
+
+Name the main package with the extra to add it. pipx installs the extra from the app's recorded source, so an app
+installed from a wheel, a directory or a URL keeps that source and the extras it already had:
+
+.. code-block:: console
+
+    $ pipx install ./mytool-1.0-py3-none-any.whl
+    $ pipx inject mytool 'mytool[feature]'
+
+A spec that changes anything besides the extras, such as a version or a different path or URL, replaces the app and
+needs ``--force``.
 
 *********************
  Expose injected apps
@@ -40,7 +65,8 @@ Injected packages do not add their entry points to your ``PATH`` by default. Use
     $ pipx inject ipython black --include-apps
 
 ``--include-deps`` exposes apps and manual pages from every dependency. Use ``--include-resources-from PACKAGE`` to
-expose one dependency, repeating it to select more. Both options imply ``--include-apps``.
+expose one dependency, repeating it to select more. Both options imply ``--include-apps``. As with ``pipx install``, a
+package with no app to expose fails the inject and leaves the environment as it was.
 
 .. code-block:: console
 
@@ -52,12 +78,14 @@ For exposing apps from an already-installed environment, see :doc:`expose-apps`.
  Other flags
 ************
 
-- ``--force`` / ``-f`` reinstalls the package even when it is already injected.
+- ``--force`` / ``-f`` reinstalls the injected package from the selected source. pipx keeps the main app and the other
+  injected packages at their installed versions. If they cannot satisfy the new package, pipx restores the environment.
 - ``--editable`` / ``-e`` installs the package in editable (development) mode.
-- ``--with-suffix`` targets a suffixed venv (for example ``ipython_3.11``).
-- ``--pip-args`` passes extra arguments to pip (for example ``--pip-args='--no-cache-dir'``).
+- ``--with-suffix`` gives the injected package's apps the environment's suffix (injecting ``black`` into
+  ``ipython_3.11`` exposes ``black_3.11``).
+- ``--pip-args`` passes extra arguments to `pip <https://pip.pypa.io/>`__ (for example ``--pip-args='--no-cache-dir'``).
 - ``--index-url`` / ``-i`` sets the package index URL for this inject.
-- ``--system-site-packages`` gives the venv access to the system site-packages.
+- ``--system-site-packages`` only prints a warning; the environment keeps the setting ``pipx install`` gave it.
 
 **********
  Verify it

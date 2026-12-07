@@ -15,6 +15,8 @@
 <p align="center">
 <a href="https://github.com/pypa/pipx/actions/workflows/tests.yml">
 <img src="https://github.com/pypa/pipx/actions/workflows/tests.yml/badge.svg?event=push&branch=main" alt="image" /></a> <a href="https://badge.fury.io/py/pipx"><img src="https://badge.fury.io/py/pipx.svg" alt="PyPI version"></a> <a href="https://badge.fury.io/py/pipx"><img src="https://static.pepy.tech/badge/pipx"></a>
+<a href="https://scorecard.dev/viewer/?uri=github.com/pypa/pipx"><img src="https://api.scorecard.dev/projects/github.com/pypa/pipx/badge" alt="OpenSSF Scorecard"></a>
+<a href="https://www.bestpractices.dev/projects/16273"><img src="https://www.bestpractices.dev/projects/16273/badge" alt="OpenSSF Best Practices"></a>
 
 </p>
 
@@ -22,17 +24,18 @@
 
 **Source Code**: <https://github.com/pypa/pipx>
 
-_For comparison to other tools including pipsi, see
+_For comparison to other tools including [pipsi](https://github.com/mitsuhiko/pipsi), see
 [Comparison to Other Tools](https://pipx.pypa.io/stable/explanation/comparisons.html)._
 
 ## Overview: What is `pipx`?
 
-pipx is a tool to help you install and run end-user applications written in Python. It's roughly similar to macOS's
-`brew`, JavaScript's [npx](https://medium.com/@maybekatz/introducing-npx-an-npm-package-runner-55f7d4bd282b), and
-Linux's `apt`.
+pipx installs and runs end-user applications written in Python. It's roughly similar to macOS's [brew](https://brew.sh),
+JavaScript's [npx](https://medium.com/@maybekatz/introducing-npx-an-npm-package-runner-55f7d4bd282b), and Linux's
+[apt](https://wiki.debian.org/Apt).
 
-It's closely related to pip. In fact, it uses pip, but is focused on installing and managing Python packages that can be
-run from the command line directly as applications.
+It's closely related to [pip](https://pip.pypa.io). It installs with [uv](https://docs.astral.sh/uv/) when available and
+`pip` otherwise, but focuses on installing and managing Python packages you run directly from the command line as
+applications.
 
 ### Features
 
@@ -40,10 +43,10 @@ run from the command line directly as applications.
 
 - expose CLI entrypoints of packages ("apps") installed to isolated environments with the `install` command,
     guaranteeing no dependency conflicts and clean uninstalls;
-- easily list, upgrade, and uninstall packages that were installed with pipx; and
+- list, upgrade, and uninstall packages you installed with pipx; and
 - run the latest version of a Python application in a temporary environment with the `run` command.
 
-Best of all, pipx runs with regular user permissions, never calling `sudo pip install`.
+pipx runs with regular user permissions and never calls `sudo pip install`.
 
 ## Install pipx
 
@@ -75,7 +78,7 @@ For more detailed installation instructions, see the
 
 ## Quick Start
 
-Install an application globally:
+Install an application for your user:
 
 ```
 pipx install pycowsay
@@ -92,6 +95,6 @@ See the [full documentation](https://pipx.pypa.io/stable/) for more details.
 
 ## Contributing
 
-Issues and Pull Requests are definitely welcome! Check out [Contributing](https://pipx.pypa.io/stable/contributing.html)
-to get started. Everyone who interacts with the pipx project via codebase, issue tracker, chat rooms, or otherwise is
-expected to follow the [PSF Code of Conduct](https://github.com/pypa/.github/blob/main/CODE_OF_CONDUCT.md).
+Issues and pull requests are welcome. Check out [Contributing](https://pipx.pypa.io/stable/contributing.html) to get
+started. We expect everyone who interacts with the pipx project via codebase, issue tracker, chat rooms, or otherwise to
+follow the [PSF Code of Conduct](https://github.com/pypa/.github/blob/main/CODE_OF_CONDUCT.md).

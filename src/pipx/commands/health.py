@@ -1,100 +1,181 @@
 from __future__ import annotations
 
+from pipx.constants import ExitCode
+
+__lazy_modules__ = [
+    "pipx.commands.reinstall",
+    "pipx.commands.transaction",
+    "pipx.pipx_metadata_file",
+    "pipx.subprocess_runner",
+    "pipx.util",
+    "pipx.venv",
+]
+
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from pipx.commands.reinstall import reinstall
-from pipx.constants import ExitCode
+from pipx.commands.transaction import recover_reinstall
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
-from pipx.util import PipxError, get_venv_paths, run_subprocess
+from pipx.subprocess_runner import run_subprocess
+from pipx.util import PipxError, get_venv_paths
+from pipx.venv import require_trusted_venv_python
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
+    from subprocess import CompletedProcess
 
+    from filelock import BaseFileLock
+
+    from pipx.options import ReinstallOptions
     from pipx.venv import VenvContainer
 
 
 def health(venv_container: VenvContainer, venv_dirs: Iterable[Path]) -> OperationResult[HealthData]:
-    environments: list[_EnvironmentHealth] = []
-    messages: list[OutputMessage] = []
+    """Check the health of the given environments.
+
+    :param venv_container: the container of the environments.
+    :param venv_dirs: the directories of the environments to check.
+    :returns: the result, which fails when an environment is unhealthy.
+    """
+    environments: Final[list[_EnvironmentHealth]] = []
+    messages: Final[list[OutputMessage]] = []
     for venv_dir in venv_dirs:
         with venv_container.venv_lock(venv_dir):
-            environment = _check_health(venv_dir)
+            environment: Final[_EnvironmentHealth] = _check_health(venv_dir)
         environments.append(environment)
         if environment.status is _HealthStatus.HEALTHY:
-            messages.append(OutputMessage(f"{environment.environment}: healthy"))
+            messages.append(OutputMessage(text=f"{environment.environment}: healthy"))
             continue
-        location = f" at {environment.interpreter}" if environment.interpreter else ""
-        messages.append(OutputMessage(f"{environment.environment}: {environment.error}{location}"))
+        location: Final[str] = f" at {environment.interpreter}" if environment.interpreter else ""
+        messages.append(OutputMessage(text=f"{environment.environment}: {environment.error}{location}"))
     if not messages:
-        messages.append(OutputMessage("pipx manages no packages."))
+        messages.append(OutputMessage(text="pipx manages no packages."))
+    errors: Final[tuple[OperationError, ...]] = tuple(
+        OperationError(code="environment_unhealthy", message=environment.error, environment=environment.environment)
+        for environment in environments
+        if environment.error is not None
+    )
     return OperationResult(
         command=("health",),
         data=HealthData(environments=tuple(environments)),
         messages=tuple(messages),
-        exit_code=ExitCode(
-            1 if any(environment.status is not _HealthStatus.HEALTHY for environment in environments) else 0
-        ),
+        exit_code=ExitCode(1 if errors else 0),
+        errors=errors,
+        succeeded=any(environment.status is _HealthStatus.HEALTHY for environment in environments),
     )
 
 
-def repair(  # ruff:ignore[too-many-arguments]  # repair forwards the full reinstall context to every broken environment
-    venv_container: VenvContainer,
-    venv_dirs: Iterable[Path],
-    local_bin_dir: Path,
-    local_man_dir: Path,
-    python: str,
-    *,
-    verbose: bool,
-    python_flag_passed: bool = False,
-    backend: str | None = None,
-    env_backend: str | None = None,
+def _check_health(venv_dir: Path) -> _EnvironmentHealth:
+    if not venv_dir.is_dir():
+        return _EnvironmentHealth(
+            environment=venv_dir.name,
+            interpreter="",
+            status=_HealthStatus.MISSING,
+            error="pipx does not manage this environment",
+        )
+
+    _, interpreter, _ = get_venv_paths(venv_dir)
+    if not interpreter.is_file():
+        return _EnvironmentHealth(
+            environment=venv_dir.name,
+            interpreter=str(interpreter),
+            status=_HealthStatus.BROKEN,
+            error="interpreter is missing",
+        )
+    try:
+        require_trusted_venv_python(interpreter, venv_dir.name)
+        process: Final[CompletedProcess[str]] = run_subprocess(
+            [interpreter, "--version"], log_stdout=False, log_stderr=False
+        )
+    except PipxError as error:
+        return _EnvironmentHealth(
+            environment=venv_dir.name,
+            interpreter=str(interpreter),
+            status=_HealthStatus.BROKEN,
+            error=str(error),
+        )
+    except OSError as error:
+        return _EnvironmentHealth(
+            environment=venv_dir.name,
+            interpreter=str(interpreter),
+            status=_HealthStatus.BROKEN,
+            error=f"interpreter could not start: {error.strerror or error}",
+        )
+    if process.returncode:
+        return _EnvironmentHealth(
+            environment=venv_dir.name,
+            interpreter=str(interpreter),
+            status=_HealthStatus.BROKEN,
+            error=f"interpreter exited with status {process.returncode}",
+        )
+    return _EnvironmentHealth(
+        environment=venv_dir.name, interpreter=str(interpreter), status=_HealthStatus.HEALTHY, error=None
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _EnvironmentHealth:
+    environment: str
+    interpreter: str
+    status: _HealthStatus
+    error: str | None
+
+
+class _HealthStatus(StrEnum):
+    HEALTHY = "healthy"
+    BROKEN = "broken"
+    MISSING = "missing"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HealthData(OperationData):
+    """Result data of the health command.
+
+    :ivar environments: the health of each environment.
+    """
+
+    environments: tuple[_EnvironmentHealth, ...]
+
+
+def repair(
+    venv_container: VenvContainer, venv_dirs: Iterable[Path], options: ReinstallOptions
 ) -> OperationResult[RepairData]:
-    failures: list[_FailedRepair] = []
-    messages: list[OutputMessage] = []
-    repaired: list[_RepairedEnvironment] = []
-    skipped: list[_SkippedRepair] = []
-    for venv_dir in venv_dirs:
-        with venv_container.venv_lock(venv_dir) as venv_lock:
-            environment = _check_health(venv_dir)
-            if environment.status is _HealthStatus.HEALTHY:
-                skipped.append(_SkippedRepair(venv_dir.name, "healthy"))
-                messages.append(OutputMessage(f"{venv_dir.name}: healthy"))
-                continue
-            if environment.status is _HealthStatus.MISSING:
-                failure = _FailedRepair(venv_dir.name, environment.error or "environment is missing")
-                failures.append(failure)
-                messages.append(_repair_failure_message(failure))
-                continue
+    """Reinstall the environments that are unhealthy or lost their metadata.
+
+    :param venv_container: the container of the environments.
+    :param venv_dirs: the directories of the environments to repair.
+    :param options: the options of the reinstall.
+    :returns: the result listing the repaired and skipped environments and the failures.
+    """
+    failures: Final[list[_FailedRepair]] = []
+    messages: Final[list[OutputMessage]] = []
+    repaired: Final[list[_RepairedEnvironment]] = []
+    skipped: Final[list[_SkippedRepair]] = []
+    for requested in venv_dirs:
+        with venv_container.venv_lock(requested) as venv_lock:
+            venv_dir = requested
             try:
-                reinstall(
-                    venv_dir=venv_dir,
-                    local_bin_dir=local_bin_dir,
-                    local_man_dir=local_man_dir,
-                    python=python,
-                    verbose=verbose,
-                    python_flag_passed=python_flag_passed,
-                    backend=backend,
-                    env_backend=env_backend,
-                    venv_lock=venv_lock,
-                )
+                venv_dir = recover_reinstall(requested)
+                outcome = _repair_environment(venv_dir, venv_lock, options)
             except PipxError as error:
-                failure = _FailedRepair(venv_dir.name, str(error))
-                failures.append(failure)
-                messages.append(_repair_failure_message(failure))
-                continue
-            if (environment := _check_health(venv_dir)).status is not _HealthStatus.HEALTHY:
-                failure = _FailedRepair(venv_dir.name, environment.error or "interpreter remains broken")
-                failures.append(failure)
-                messages.append(_repair_failure_message(failure))
-                continue
-            repaired.append(_RepairedEnvironment(venv_dir.name, environment.interpreter))
-            messages.append(OutputMessage(f"{venv_dir.name}: repaired"))
+                failures.append(_FailedRepair(environment=venv_dir.name, error=str(error)))
+                messages.append(
+                    OutputMessage(text=f"{venv_dir.name}: {error}", stream=OutputStream.STDERR, level=OutputLevel.ERROR)
+                )
+            else:
+                if isinstance(outcome, _SkippedRepair):
+                    skipped.append(outcome)
+                    messages.append(OutputMessage(text=f"{venv_dir.name}: healthy"))
+                else:
+                    repaired.append(outcome)
+                    messages.append(OutputMessage(text=f"{venv_dir.name}: repaired"))
 
     if not messages:
-        messages.append(OutputMessage("pipx found no environments to repair."))
+        messages.append(OutputMessage(text="pipx found no environments to repair."))
     return OperationResult(
         command=("repair",),
         data=RepairData(repaired=tuple(repaired), skipped=tuple(skipped)),
@@ -108,79 +189,49 @@ def repair(  # ruff:ignore[too-many-arguments]  # repair forwards the full reins
     )
 
 
-def _check_health(venv_dir: Path) -> _EnvironmentHealth:
-    if not venv_dir.is_dir():
-        return _EnvironmentHealth(venv_dir.name, "", _HealthStatus.MISSING, "pipx does not manage this environment")
-
-    _, interpreter, _ = get_venv_paths(venv_dir)
-    if not interpreter.is_file():
-        return _EnvironmentHealth(venv_dir.name, str(interpreter), _HealthStatus.BROKEN, "interpreter is missing")
-    try:
-        process = run_subprocess([interpreter, "--version"], log_stdout=False, log_stderr=False)
-    except OSError as error:
-        return _EnvironmentHealth(
-            venv_dir.name,
-            str(interpreter),
-            _HealthStatus.BROKEN,
-            f"interpreter could not start: {error.strerror or error}",
-        )
-    if process.returncode:
-        return _EnvironmentHealth(
-            venv_dir.name,
-            str(interpreter),
-            _HealthStatus.BROKEN,
-            f"interpreter exited with status {process.returncode}",
-        )
-    return _EnvironmentHealth(venv_dir.name, str(interpreter), _HealthStatus.HEALTHY, None)
+def _repair_environment(
+    venv_dir: Path, venv_lock: BaseFileLock, options: ReinstallOptions
+) -> _SkippedRepair | _RepairedEnvironment:
+    environment = _check_health(venv_dir)
+    if environment.status is _HealthStatus.HEALTHY and PipxMetadata(venv_dir).read_metadata_version is not None:
+        return _SkippedRepair(environment=venv_dir.name, reason="healthy")
+    if environment.status is _HealthStatus.MISSING:
+        msg = environment.error or "environment is missing"
+        raise PipxError(msg)
+    reinstall(venv_dir, options, venv_lock=venv_lock)
+    environment = _check_health(venv_dir)
+    if environment.status is not _HealthStatus.HEALTHY:
+        msg = environment.error or "interpreter remains broken"
+        raise PipxError(msg)
+    return _RepairedEnvironment(environment=venv_dir.name, interpreter=environment.interpreter)
 
 
-def _repair_failure_message(failure: _FailedRepair) -> OutputMessage:
-    return OutputMessage(
-        f"{failure.environment}: {failure.error}",
-        stream=OutputStream.STDERR,
-        level=OutputLevel.ERROR,
-    )
-
-
-class _HealthStatus(StrEnum):
-    HEALTHY = "healthy"
-    BROKEN = "broken"
-    MISSING = "missing"
-
-
-@dataclass(frozen=True)
-class _EnvironmentHealth:
-    environment: str
-    interpreter: str
-    status: _HealthStatus
-    error: str | None
-
-
-@dataclass(frozen=True)
-class HealthData(OperationData):
-    environments: tuple[_EnvironmentHealth, ...]
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class _RepairedEnvironment:
     environment: str
     interpreter: str
 
 
-@dataclass(frozen=True)
-class _SkippedRepair:
-    environment: str
-    reason: str
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class _FailedRepair:
     environment: str
     error: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _SkippedRepair:
+    environment: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RepairData(OperationData):
+    """Result data of the repair command.
+
+    :ivar repaired: the environments that were reinstalled.
+    :ivar skipped: the environments that were skipped, with the reason.
+    """
+
     repaired: tuple[_RepairedEnvironment, ...]
     skipped: tuple[_SkippedRepair, ...]
 

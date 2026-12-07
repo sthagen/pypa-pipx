@@ -1,14 +1,25 @@
 from __future__ import annotations
 
+from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS
+
+__lazy_modules__ = [
+    "contextlib",
+    "pipx.commands.common",
+    "pipx.commands.uninstall",
+    "pipx.paths",
+    "pipx.trash",
+    "pipx.venv",
+]
+
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from pipx import paths
-from pipx.commands.uninstall import UninstallData, _get_venv_package_infos, _get_venv_resource_paths, uninstall_all
-from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS
+from pipx.commands.common import drop_links_taken_over, get_venv_package_infos, get_venv_resource_paths
+from pipx.commands.uninstall import UninstallData, uninstall_all
+from pipx.paths import CTX
 from pipx.result import OperationData, OperationResult, OutputMessage, OutputStream
-from pipx.util import rmdir
+from pipx.trash import rmdir
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
@@ -17,21 +28,35 @@ if TYPE_CHECKING:
     from pipx.venv import VenvContainer
 
 
-@dataclass(frozen=True)
-class ResetData(OperationData):
-    packages: tuple[str, ...]
-    removed: tuple[str, ...]
-
-
 def reset(
     venv_container: VenvContainer,
     local_bin_dir: Path,
     local_man_dir: Path,
     *,
     verbose: bool,
-    dry_run: bool = False,
+    dry_run: bool,
 ) -> OperationResult[ResetData]:
-    targets: Final[tuple[Path, ...]] = _reset_targets()
+    """Remove every environment, exposed resource and cached file that pipx manages.
+
+    :param venv_container: the container of the environments.
+    :param local_bin_dir: the directory the apps are exposed in.
+    :param local_man_dir: the directory the man pages are exposed in.
+    :param verbose: show the progress of the reset.
+    :param dry_run: list what would be removed without removing it.
+    :returns: the result listing the packages and the paths removed.
+    """
+    targets: Final[tuple[Path, ...]] = tuple(
+        target
+        for target in (
+            CTX.venvs,
+            CTX.shared_libs,
+            CTX.venv_cache,
+            CTX.standalone_python_cachedir,
+            CTX.logs,
+            CTX.trash,
+        )
+        if target.is_dir()
+    )
     if dry_run:
         # the exposed apps, manual pages, and completions live outside the pipx home, so list them too or the dry run
         # understates what a real reset unlinks
@@ -45,10 +70,12 @@ def reset(
                 packages=tuple(sorted(venv_dir.name for venv_dir in venv_container.iter_venv_dirs())),
                 removed=tuple(str(path) for path in would_remove),
             ),
-            messages=tuple(OutputMessage(f"Would remove {path}", stream=OutputStream.STDOUT) for path in would_remove),
+            messages=tuple(
+                OutputMessage(text=f"Would remove {path}", stream=OutputStream.STDOUT) for path in would_remove
+            ),
         )
 
-    # uninstalling is what unlinks the apps and the man pages, which live outside the pipx home
+    # uninstalling unlinks the apps and the man pages, which live outside the pipx home
     uninstalled: Final[OperationResult[UninstallData]] = uninstall_all(
         venv_container, local_bin_dir, local_man_dir, verbose=verbose
     )
@@ -61,7 +88,7 @@ def reset(
         ),
         messages=(
             *uninstalled.messages,
-            OutputMessage(f"pipx is back to a fresh install under {paths.ctx.home}.", stream=OutputStream.STDOUT),
+            OutputMessage(text=f"pipx is back to a fresh install under {CTX.home}.", stream=OutputStream.STDOUT),
         ),
         exit_code=uninstalled.exit_code,
     )
@@ -73,55 +100,49 @@ def _exposed_resource_paths(
     exposed: set[Path] = set()
     for venv_dir in venv_container.iter_venv_dirs():
         venv = Venv(venv_dir)
-        package_infos = _get_venv_package_infos(venv)
-        exposed |= _get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos)
+        package_infos = get_venv_package_infos(venv)
+        owned = get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos)
         for man_section in MAN_SECTIONS:
-            exposed |= _get_venv_resource_paths(
+            owned |= get_venv_resource_paths(
                 "man", venv.man_path / man_section, local_man_dir / man_section, package_infos
             )
         for completion_section in COMPLETION_SECTIONS:
-            exposed |= _get_venv_resource_paths(
+            owned |= get_venv_resource_paths(
                 "completion",
                 venv.man_path.parent / completion_section,
-                paths.ctx.completion_dir / completion_section,
+                CTX.completion_dir / completion_section,
                 package_infos,
             )
+        exposed |= drop_links_taken_over(owned, venv_dir)
     return tuple(sorted(exposed))
 
 
-def _reset_targets() -> tuple[Path, ...]:
-    return tuple(
-        target
-        for target in (
-            paths.ctx.venvs,
-            paths.ctx.shared_libs,
-            paths.ctx.venv_cache,
-            paths.ctx.standalone_python_cachedir,
-            paths.ctx.logs,
-            paths.ctx.trash,
-        )
-        if target.is_dir()
-    )
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResetData(OperationData):
+    """Result data of the reset command.
+
+    :ivar packages: the names of the packages whose environments were reset.
+    :ivar removed: the names of the directories that were removed.
+    """
+
+    packages: tuple[str, ...]
+    removed: tuple[str, ...]
 
 
 def _remove(target: Path) -> bool:
-    if target == paths.ctx.logs:
-        _clear_logs(target)
+    if target == CTX.logs:
+        # this command logs into one of these files, and Windows refuses to unlink a file it holds open
+        for entry in target.iterdir():
+            if entry == CTX.log_file:
+                continue
+            if entry.is_dir():
+                rmdir(entry, safe_rm=False)
+            else:
+                with suppress(OSError):
+                    entry.unlink()
         return True
     rmdir(target, safe_rm=False)
     return not target.is_dir()
-
-
-def _clear_logs(logs: Path) -> None:
-    # this very command logs into one of these files, and Windows refuses to unlink a file it holds open
-    for entry in logs.iterdir():
-        if entry == paths.ctx.log_file:
-            continue
-        if entry.is_dir():
-            rmdir(entry, safe_rm=False)
-        else:
-            with suppress(OSError):
-                entry.unlink()
 
 
 __all__ = [

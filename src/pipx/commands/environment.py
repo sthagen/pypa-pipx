@@ -1,14 +1,25 @@
 from __future__ import annotations
 
+from pipx.constants import EXIT_CODE_OK, ExitCode
+from pipx.emojis import EMOJI_SUPPORT
+
+__lazy_modules__ = [
+    "functools",
+    "pipx.backends.registry",
+    "pipx.backends.uv",
+    "pipx.interpreter",
+    "pipx.paths",
+    "pipx.util",
+]
+
 import os
 from functools import cache
 from typing import TYPE_CHECKING, Final
 
-from pipx import paths
-from pipx.backends import env_default_backend, find_uv_binary, resolve_backend_name
-from pipx.constants import EXIT_CODE_OK, ExitCode
-from pipx.emojis import EMOJI_SUPPORT
+from pipx.backends.registry import env_default_backend, resolve_backend_name
+from pipx.backends.uv import find_uv_binary
 from pipx.interpreter import get_default_python
+from pipx.paths import CTX
 from pipx.shared_libs import (
     DISABLE_SHARED_LIBS_AUTO_UPGRADE,
     shared_libs_auto_upgrade_disabled,
@@ -17,8 +28,10 @@ from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
-ENVIRONMENT_VARIABLES: Final = [
+#: Environment variables that users set to change pipx's behavior.
+ENVIRONMENT_VARIABLES: Final[list[str]] = [
     "PIPX_HOME",
     "PIPX_GLOBAL_HOME",
     "PIPX_BIN_DIR",
@@ -37,7 +50,8 @@ ENVIRONMENT_VARIABLES: Final = [
     "PIPX_USE_EMOJI",
     "PIPX_MAX_LOGS",
 ]
-DERIVED_ENVIRONMENT_VARIABLES: Final = [
+#: Environment variables that pipx derives from the ones users set.
+DERIVED_ENVIRONMENT_VARIABLES: Final[list[str]] = [
     "PIPX_LOCAL_VENVS",
     "PIPX_LOG_DIR",
     "PIPX_TRASH_DIR",
@@ -48,25 +62,33 @@ DERIVED_ENVIRONMENT_VARIABLES: Final = [
     "PIPX_UV_BINARY",
     "UV_CACHE_DIR",
 ]
-ENVIRONMENT_VALUE_CHOICES: Final = ENVIRONMENT_VARIABLES + DERIVED_ENVIRONMENT_VARIABLES
+#: Every environment variable that the environment command accepts.
+ENVIRONMENT_VALUE_CHOICES: Final[list[str]] = ENVIRONMENT_VARIABLES + DERIVED_ENVIRONMENT_VARIABLES
 
 
-def _get_derived_values() -> dict[str, Callable[[], object]]:
+def environment(value: str | None) -> ExitCode:
+    """Print the environment variables pipx reads, or the value of one of them.
+
+    :param value: the variable to print, all of them when None.
+    :returns: the exit code.
+    :raises PipxError: when the variable is not one pipx reads.
+    """
+
     @cache
     def resolve_backend() -> tuple[str, str]:
         return resolve_backend_name(env_value=env_default_backend())
 
-    return {
-        "PIPX_HOME": lambda: paths.ctx.home,
-        "PIPX_BIN_DIR": lambda: paths.ctx.bin_dir,
-        "PIPX_MAN_DIR": lambda: paths.ctx.man_dir,
-        "PIPX_COMPLETION_DIR": lambda: paths.ctx.completion_dir,
-        "PIPX_SHARED_LIBS": lambda: paths.ctx.shared_libs,
-        "PIPX_LOCAL_VENVS": lambda: paths.ctx.venvs,
-        "PIPX_LOG_DIR": lambda: paths.ctx.logs,
-        "PIPX_TRASH_DIR": lambda: paths.ctx.trash,
-        "PIPX_VENV_CACHEDIR": lambda: paths.ctx.venv_cache,
-        "PIPX_STANDALONE_PYTHON_CACHEDIR": lambda: paths.ctx.standalone_python_cachedir,
+    derived_values: Final[dict[str, Callable[[], Path | str]]] = {
+        "PIPX_HOME": lambda: CTX.home,
+        "PIPX_BIN_DIR": lambda: CTX.bin_dir,
+        "PIPX_MAN_DIR": lambda: CTX.man_dir,
+        "PIPX_COMPLETION_DIR": lambda: CTX.completion_dir,
+        "PIPX_SHARED_LIBS": lambda: CTX.shared_libs,
+        "PIPX_LOCAL_VENVS": lambda: CTX.venvs,
+        "PIPX_LOG_DIR": lambda: CTX.logs,
+        "PIPX_TRASH_DIR": lambda: CTX.trash,
+        "PIPX_VENV_CACHEDIR": lambda: CTX.venv_cache,
+        "PIPX_STANDALONE_PYTHON_CACHEDIR": lambda: CTX.standalone_python_cachedir,
         "PIPX_DEFAULT_PYTHON": get_default_python,
         "PIPX_RESOLVED_BACKEND": lambda: resolve_backend()[0],
         "PIPX_BACKEND_SOURCE": lambda: resolve_backend()[1],
@@ -75,33 +97,29 @@ def _get_derived_values() -> dict[str, Callable[[], object]]:
         DISABLE_SHARED_LIBS_AUTO_UPGRADE: lambda: str(shared_libs_auto_upgrade_disabled()).lower(),
         "PIPX_USE_EMOJI": lambda: str(EMOJI_SUPPORT).lower(),
     }
-
-
-def environment(value: str | None) -> ExitCode:
-    """Print a list of environment variables and paths used by pipx"""
-    derived_values = _get_derived_values()
     if value is None:
         print("Environment variables (set by user):")  # ruff:ignore[print]  # user-facing CLI output
-        print()  # ruff:ignore[print]
+        print()  # ruff:ignore[print]  # user-facing CLI output
         for env_variable in ENVIRONMENT_VARIABLES:
-            print(f"{env_variable}={os.getenv(env_variable, '')}")  # ruff:ignore[print]
-        print()  # ruff:ignore[print]
-        print("Derived values (computed by pipx):")  # ruff:ignore[print]
-        print()  # ruff:ignore[print]
+            print(f"{env_variable}={os.getenv(env_variable, '')}")  # ruff:ignore[print]  # user-facing CLI output
+        print()  # ruff:ignore[print]  # user-facing CLI output
+        print("Derived values (computed by pipx):")  # ruff:ignore[print]  # user-facing CLI output
+        print()  # ruff:ignore[print]  # user-facing CLI output
         for env_variable, resolve_derived_value in derived_values.items():
-            print(f"{env_variable}={resolve_derived_value()}")  # ruff:ignore[print]
+            print(f"{env_variable}={resolve_derived_value()}")  # ruff:ignore[print]  # user-facing CLI output
     elif (get_derived_value := derived_values.get(value)) is not None:
-        print(get_derived_value())  # ruff:ignore[print]
+        print(get_derived_value())  # ruff:ignore[print]  # user-facing CLI output
     elif value in ENVIRONMENT_VARIABLES:
-        print(os.getenv(value, ""))  # ruff:ignore[print]
+        print(os.getenv(value, ""))  # ruff:ignore[print]  # user-facing CLI output
     else:
-        msg = "Variable not found."
+        msg: Final[str] = "Variable not found."
         raise PipxError(msg)
 
     return EXIT_CODE_OK
 
 
 __all__ = [
+    "DERIVED_ENVIRONMENT_VARIABLES",
     "ENVIRONMENT_VALUE_CHOICES",
     "ENVIRONMENT_VARIABLES",
     "environment",

@@ -1,57 +1,93 @@
+# prek runs lower priorities first and equal ones concurrently, so hooks sharing a priority never write the same
+# file; pre-commit ignores the key and runs hooks in file order.
 default_language_version:
   python: python3.15
 repos:
-  - repo: local
-    hooks:
-      # towncrier orphan fragments (+name) and typos in the type render without a PR link or get silently
-      # dropped from the changelog, so enforce the <PR number>.<type>.md naming here
-      - id: changelog-fragment-naming
-        name: changelog fragments are named <PR number>.<type>.md
-        language: fail
-        entry: changelog.d entries must be named <PR number>.(feature|bugfix|performance|doc|removal|misc).md
-        files: ^changelog\.d/(?!\.gitignore$)(?!\d+\.(feature|bugfix|performance|doc|removal|misc)(\.\d+)?\.md$)
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
     hooks:
       - id: end-of-file-fixer
+        priority: 1
       - id: check-added-large-files
+        priority: 8
       - id: trailing-whitespace
+        priority: 2
       - id: check-merge-conflict
+        priority: 8
       - id: check-case-conflict
+        priority: 8
   - repo: https://github.com/google/yamlfmt
-    rev: v0.21.0
+    rev: 21ca5323a9c87ee37a434e0ca908efc0a89daa07 # frozen: v0.21.0
     hooks:
       - id: yamlfmt
+        priority: 3
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: a76b92851fc9eede9f9bc4073eb55202f34eb0df # frozen: 0.39.0
+    hooks:
+      - id: check-github-workflows
+        priority: 8
   - repo: https://github.com/hukkin/mdformat
-    rev: 1.0.0
+    rev: 82912cdaea4fb830f751504486a7879c70526547 # frozen: 1.0.0
     hooks:
       - id: mdformat
+        priority: 3
         args: ["--wrap", "120"]
         additional_dependencies:
-          - mdformat-mkdocs>=5.3
-          - mdformat-gfm>=1
-          - mdformat-gfm-alerts>=2.1
-          - mdformat-footnote>=0.1.3
-          - mdformat-config>=0.2.1
-          - mdformat-front-matters>=2
+          - mdformat-mkdocs==5.3.0
+          - mdformat-gfm==1.0.0
+          - mdformat-gfm-alerts==2.1.0
+          - mdformat-footnote==0.1.3
+          - mdformat-config==0.2.1
+          - mdformat-front-matters==2.0.0
         exclude: ^(docs/changelog\.md|testdata)
   - repo: https://github.com/tox-dev/pyproject-fmt
-    rev: v2.30.1
+    rev: 02ef6d1c28994054a843e58604e1a343faa42987 # frozen: v2.31.2
     hooks:
       - id: pyproject-fmt
+        priority: 3
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.10
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10 # frozen: v0.17.6
     hooks:
       - id: ruff-check
+        priority: 5
         args: ["--fix", "--unsafe-fixes", "--show-fixes", "--exit-non-zero-on-fix"]
+  - repo: https://github.com/gaborbernat/simplint-pre-commit
+    rev: "24d134fa7bbda5a6fe57cc56f6cfd7bc1578cece" # frozen: v0.14.7
+    hooks:
+      - id: simplint
+        priority: 6
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10 # frozen: v0.17.6
+    hooks:
       - id: ruff-format
+        priority: 7
+  - repo: https://github.com/henryiii/flake8-lazy
+    rev: 7f268b3b3aaf7feca756ca610e37971382976365 # frozen: v0.11.0
+    hooks:
+      - id: flake8-lazy
+        priority: 4
+        args: ["--apply=list"]
+        files: ^src/
   # ty runs in the `type` tox environment via GitHub Actions, not here: pre-commit.ci cannot install its
   # heavier dependency set (e.g. GitPython) in its sandbox.
-  # Configuration for codespell is in pyproject.toml
+  - repo: https://github.com/LilSpazJoekp/docstrfmt
+    rev: c1813841673cdcd6cf602dde1edb78a5d5e45235 # frozen: v2.2.1
+    hooks:
+      - id: docstrfmt
+        priority: 3
+        files: |
+          (?x)
+          ^docs/changelog[.]rst$  # Only the generated release history.
+        args: ["-l", "120", "--preserve-adornments"]
+        additional_dependencies: ["sphinx==9.2.0"]
+  # codespell reads its configuration from pyproject.toml
   - repo: https://github.com/codespell-project/codespell
-    rev: v2.4.3
+    rev: 57b21406f092110c18776e39b0bda50d37c945c8 # frozen: v2.4.3
     hooks:
       - id: codespell
+        priority: 8
         additional_dependencies:
-          - tomli>=2.4.1
+          - tomli==2.5.0
         exclude: ^testdata
+ci:
+  autoupdate_schedule: quarterly

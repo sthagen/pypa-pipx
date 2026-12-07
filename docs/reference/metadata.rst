@@ -2,15 +2,24 @@
  On-disk metadata
 ##################
 
-pipx has no user configuration file. It is configured only through :doc:`environment variables
-<environment-variables>`. The only per-installation state pipx keeps is a metadata file inside each managed virtual
-environment.
+pipx has no user configuration file. You configure it only through :doc:`environment variables
+<environment-variables>`. Each managed environment has an installation record.
 
 Every environment under ``$PIPX_HOME/venvs/<environment>/`` holds a ``pipx_metadata.json`` file. pipx writes it after
-each operation and reads it to drive ``list``, ``upgrade``, ``reinstall``, ``uninstall``, and the rest. Treat it as
-pipx-owned; pipx rewrites it atomically and may change its shape between versions.
+each operation and reads it to drive ``list``, ``upgrade``, ``reinstall``, ``uninstall``, and the rest. pipx rewrites it atomically and may
+change its shape between versions. During installer runs, including ``pipx runpip``, pipx keeps a private copy outside the
+environment. An interrupted installer leaves that copy available for recovery. Reinstalling or updating an existing
+environment requires a readable record. If the record is lost, uninstall and install the package with its original
+source and options. An older, interrupted pipx install can leave a record whose origin pipx cannot verify. It needs the
+same manual recovery.
 
-The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrates older files forward on read.
+pipx masks passwords and tokens in URLs it prints or logs, but keeps credentials in ``package_or_url``, ``pip_args`` and
+``preinstall_packages`` here as given,
+since ``reinstall`` and ``upgrade`` need them. Those credentials stay in plain text in this file and in the ``pipx list
+--json`` snapshot, so prefer a keyring or a ``.netrc`` file over credentials embedded in a URL. pipx writes the file
+readable by its owner only, whatever the umask; for a ``--global`` environment that owner is root.
+
+The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrates older files forward on read.
 
 ******************
  Top-level fields
@@ -23,7 +32,7 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
     - - Field
       - Meaning
     - - ``pipx_metadata_version``
-      - Schema version string, currently ``"0.12"``.
+      - Schema version string, currently ``"0.13"``.
     - - ``environment``
       - The environment (venv) name, or ``null``.
     - - ``main_package``
@@ -33,14 +42,17 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
     - - ``python_version``
       - Python version the environment was created with, or ``null``.
     - - ``source_interpreter``
-      - Path to the interpreter used to create the environment, or ``null``.
+      - Path to the interpreter used to create the environment, or ``null``. For an interpreter inside another
+        virtual environment, such as an activated bootstrap's ``python3``, pipx records the base interpreter that
+        environment's ``pyvenv.cfg`` names, or ``null`` when it names none that exists.
     - - ``venv_args``
-      - Extra arguments passed when the venv was created (for example ``--system-site-packages``).
+      - Extra arguments passed when the venv was created. pipx records only ``--system-site-packages``, and drops
+        any other value with a warning when it reads the file.
     - - ``backend``
-      - Backend that manages the environment, ``pip`` or ``uv``. An unknown value is read back as ``pip`` with a
+      - Backend that manages the environment, ``pip`` or ``uv``. pipx reads an unknown value back as ``pip``, with a
         warning.
     - - ``exposure_enabled``
-      - Whether the environment's apps and man pages are currently exposed on ``PATH``.
+      - Whether pipx currently exposes the environment's apps and man pages on ``PATH``.
 
 *****************
  Package records
@@ -59,15 +71,39 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
     - - ``package_or_url``
       - The install source as given: a package name, path, or URL.
     - - ``package_version``
-      - Resolved installed version.
+      - Resolved installed version. For an inline script, pipx derives the version from the script contents and an
+        owner-only key in ``PIPX_HOME/.script-key``. Keep the key when migrating a pipx home to preserve script versions.
     - - ``pip_args``
-      - Arguments forwarded to the backend at install time.
+      - Arguments forwarded to the backend at install time, replayed by later ``upgrade`` and ``reinstall`` runs. pipx
+        reads them as `pip <https://pip.pypa.io>`_ does and stores each option under its full name, so it stores a
+        clustered ``-qf wheels`` as ``-q -f wheels`` and an abbreviated ``--find-l wheels`` as ``--find-links wheels``.
+        It stores a relative path given to a pip option, such as ``--cert ca.pem`` or ``--find-links wheels``, as an
+        absolute path, and resolves a relative one already on file against the environment's directory. When a command drops
+        an editable install option, it drops that option's value too.
+
+        Options naming a one-shot input or an output location (``-r``/``--requirement``,
+        ``--requirements-from-script``, ``--group``, ``--report``, ``--log``, ``--log-file``, ``--local-log``,
+        ``--cache-dir``, ``-t``/``--target``, ``--prefix``, ``--root``, ``--user`` and ``--src``) apply only to the command they
+        were given on, so pipx neither stores nor replays them. An abbreviation the current pip finds ambiguous but an
+        older pip reads as one of these, such as ``--requirem`` before pip added ``--requirements-from-script``, counts
+        as that option, and one that could name a source option goes through the replay check below. An abbreviation
+        that could also name a flag, such as ``--b`` for ``--break-system-packages``, takes no value, so the option
+        after it is read on its own.
+
+        On POSIX, a replay stops with an error before the installer runs when a stored ``-f``/``--find-links``,
+        ``-c``/``--constraint``, ``--build-constraint``, ``--cert``, ``--client-cert``, `uv
+        <https://docs.astral.sh/uv/>`_'s ``--config-file``, ``--project``, ``--directory``,
+        ``--overrides``/``--override`` or ``--excludes``/``--exclude``, or ``file://`` or local-path index URL names a
+        path that another account can change. pipx checks the path and its parents for group or world write permission
+        and ownership by someone other than you or root. A sticky directory can protect an existing entry you or root
+        own. Commands that accept ``--pip-args`` can take those options again for a single run. ``pipx list --outdated``
+        reports the environment as failed when a recorded source fails these checks.
     - - ``include_dependencies``
-      - Whether apps and man pages from all dependencies are exposed.
+      - Whether pipx exposes apps and man pages from all dependencies.
     - - ``include_resources_from``
-      - Dependencies whose apps and man pages are exposed individually.
+      - Dependencies whose apps and man pages pipx exposes individually.
     - - ``include_apps``
-      - Whether this package's own apps are exposed. Always true for ``main_package``.
+      - Whether pipx exposes this package's own apps. Always true for ``main_package``.
     - - ``apps`` / ``app_paths``
       - App names and their paths inside the environment.
     - - ``apps_of_dependencies`` / ``app_paths_of_dependencies``
@@ -90,9 +126,18 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
       - Suffix appended to the environment and executable names, or empty.
     - - ``pinned``
       - Whether the package is pinned against upgrades.
+    - - ``preinstall_packages``
+      - Requirements given to ``pipx install --preinstall``, in the order given. ``reinstall``, ``reinstall-all``,
+        ``repair``, ``interpreter upgrade``, ``install-all``, and ``manifest sync`` replay them before installing the main package.
+        Use a built wheel at its canonical path for a local source that must be replayed. On POSIX, replay stops
+        if another account can change the wheel. Records written before pipx tracked preinstalls can omit this field.
+        Before rebuilding an unlocked environment with a missing field, run ``pipx list --json`` and set
+        ``main_package.preinstall_packages`` in the snapshot to the original requirements. Use ``[]`` if the install had
+        no preinstalls. Restore the snapshot with ``pipx install-all --force``.
 
 .. note::
 
-    Path values are encoded as ``{"__type__": "Path", "__Path__": "<path>"}`` so pipx can round-trip them across
-    platforms. The same snapshot, wrapped under ``pipx_spec_version`` and a ``venvs`` map, is what ``pipx list --output
-    json`` emits and ``pipx install-all`` consumes (see :doc:`json-output`).
+    pipx encodes path values as ``{"__type__": "Path", "__Path__": "<path>"}`` so it can round-trip them across
+    platforms. The same snapshot, wrapped under ``pipx_spec_version`` and a ``venvs`` map whose entries nest it under a
+    ``metadata`` key, is what ``pipx list --output json`` emits and ``pipx install-all`` consumes (see
+    :doc:`json-output`).

@@ -8,8 +8,8 @@ Diagnose and fix common pipx problems, from wrong package versions to broken env
  Wrong package version installed
 ********************************
 
-pipx builds venvs with your default Python, and pip installs the newest release compatible with it. When a package
-drops support for your Python version, pip installs an older release without warning.
+pipx builds venvs with your default Python, and `pip <https://pip.pypa.io/>`__ installs the newest release compatible
+with it. When a package drops support for your Python version, pip installs an older release without warning.
 
 Check which Python pipx uses:
 
@@ -22,6 +22,12 @@ Install with a different Python:
 .. code-block:: console
 
     $ pipx install my-package --python python3.12
+
+If the package is already installed, reinstall it instead; ``pipx install --force`` ignores ``--python``:
+
+.. code-block:: console
+
+    $ pipx reinstall my-package --python python3.12
 
 If you do not have that version, let pipx download a standalone build:
 
@@ -45,7 +51,8 @@ Check each managed environment without changing it:
     $ pipx health
 
 The command exits with status 1 when an environment cannot run its Python interpreter. Pass package names to check a
-subset, or ``--output json`` to read the result from a script.
+subset, or ``--output json`` to read the result from a script; each unhealthy environment then appears in ``errors``
+with the code ``environment_unhealthy``.
 
 Repair failed environments with the default Python:
 
@@ -60,26 +67,28 @@ Pass package names to limit the repair, and ``--python`` when the rebuilt enviro
     $ pipx repair --python python3.13
 
 ``pipx repair`` reuses the recorded metadata, like ``pipx reinstall``, and leaves healthy environments unchanged. It
-refuses a pinned package because its recorded source may resolve to another release; run ``pipx unpin PACKAGE`` first.
+refuses a pinned package because its recorded source may resolve to another release. Run ``pipx unpin PACKAGE`` first.
+Unpinning only needs writable pipx metadata, so you can unpin an environment whose interpreter is missing.
 To rebuild healthy environments too (for example after an old pipx release), use ``pipx reinstall-all`` (see
 :doc:`manage-installed-apps`).
 
 .. note::
 
-    A package installed with a pipx before 0.15.0.0 has no recorded options. To specify options, uninstall and install
-    it manually:
+    pipx needs a readable installation record to reinstall, repair, or update a package. If a newer pipx wrote the
+    record, upgrade pipx first. If the record is missing, including for installations from before 0.15.0.0, uninstall
+    the package and install it from its original source with its original options.
 
     .. code-block:: console
 
-        $ pipx uninstall <mypackage>
-        $ pipx install <mypackage>
+        $ pipx uninstall mypackage
+        $ pipx install ./private-wheels/mypackage-1.0-py3-none-any.whl
 
 ********************************
  Start over from a fresh install
 ********************************
 
-An interrupted install or shared-library upgrade can leave state that ``pipx repair`` cannot mend, such as a shared
-environment whose pip no longer imports. Reset pipx to the state it had at install time:
+An interrupted install or shared-library upgrade can leave state that ``pipx repair`` cannot mend. Reset pipx to the
+state it had at install time:
 
 .. code-block:: console
 
@@ -115,8 +124,8 @@ To ignore SSL/TLS errors:
  Check for PIP_* environment variables
 **************************************
 
-pipx uses pip to install and manage packages. If pipx behaves strangely on install or upgrade, check for environment
-variables that change pip's behavior.
+Under the pip backend, ``PIP_*`` environment variables change how pipx installs and upgrades packages. If an install or
+upgrade does not do what you expect, check for them.
 
 Unix or macOS:
 
@@ -136,37 +145,79 @@ Windows ``cmd``:
 
     $ set PIP_
 
-See `pip's environment variables <https://pip.pypa.io/en/stable/user_guide/#environment-variables>`_.
+See `pip's environment variables <https://pip.pypa.io/en/stable/user_guide/#environment-variables>`_. The `uv
+<https://github.com/astral-sh/uv>`__ backend ignores ``PIP_*`` and reads uv's own ``UV_*`` variables (for example
+``UV_INDEX_URL``) instead; check for those the same way.
+
+******************************************
+ Recover shared pip after a Python upgrade
+******************************************
+
+The shared environment can retain an older Python after you upgrade the interpreter running pipx. If upgrading shared
+pip reports ``No matching distribution found for pip>=26.2.2`` and rejects releases requiring Python 3.10, rebuild it
+with a compatible default interpreter:
+
+.. code-block:: console
+
+    $ pipx upgrade-shared
+
+pipx detects shared environments created with Python older than 3.10 and rebuilds them. If ``PIPX_DEFAULT_PYTHON`` still
+selects an older interpreter, update it to Python 3.10 or newer first. Existing applications keep their own
+interpreters; their references to shared pip are refreshed before the next installer operation.
 
 ****************************
  Clear runpip cache warnings
 ****************************
 
-``pipx runpip`` runs the pip installed inside a pipx-managed venv. Warnings such as ``WARNING: Cache entry
-deserialization failed, entry ignored`` come from that pip and its own HTTP cache, not from pipx's venv cache.
+Under the pip backend, ``pipx runpip`` runs pip from pipx's shared libraries with a pipx-managed venv's interpreter.
+Warnings such as ``WARNING: Cache entry deserialization failed, entry ignored`` come from that pip and its own HTTP
+cache, not from pipx's venv cache.
 
-Clear the cache for a managed package:
+Inspect and clear the cache for a managed package:
 
 .. code-block:: console
 
+    $ pipx runpip <package> cache dir
     $ pipx runpip <package> cache purge
 
-Inspect the cache directory first with ``--verbose`` so pipx does not quiet pip's output:
+Clearing pipx's venv cache (``pipx environment --value PIPX_VENV_CACHEDIR``) or the cache for a different interpreter
+does not clear entries used by ``pipx runpip <package>``.
+
+Under the uv backend, ``pipx runpip`` runs ``uv pip``, which has no ``cache`` subcommand. Use uv's cache commands with
+the binary pipx uses (``pipx environment --value PIPX_UV_BINARY``):
 
 .. code-block:: console
 
-    $ pipx runpip --verbose <package> cache dir
-
-Clearing ``$PIPX_HOME/.cache`` or the cache for a different interpreter does not clear entries used by ``pipx runpip
-<package>``.
+    $ uv cache dir
+    $ uv cache clean
 
 **********
  Log files
 **********
 
-pipx writes a verbose log for every command. The last 10 logs live in ``$XDG_STATE_HOME/pipx/logs``, or the user log
-path when that is not writable (usually ``~/.local/state/pipx/logs``). Set ``PIPX_MAX_LOGS`` to change how many are kept
-(default ``10``).
+pipx writes a verbose log for every command to ``pipx environment --value PIPX_LOG_DIR``. By default that is
+``~/.local/state/pipx/log`` on Linux (``$XDG_STATE_HOME/pipx/log``), ``~/Library/Logs/pipx`` on macOS, and
+``%LOCALAPPDATA%\pipx\pipx\Logs`` on Windows, or ``$PIPX_HOME/logs`` when ``PIPX_HOME`` is set. When that directory is
+not writable, pipx falls back to the platform user log directory. A command that fails while pip or uv runs also writes
+the backend output beside its log, as ``cmd_<timestamp>_pip_errors.log`` or ``cmd_<timestamp>_uv_errors.log``.
+
+On POSIX systems the log directory is readable by its owner only (``0700``) and every log file is ``0600``, because the
+logs record the full command line, including the arguments ``pipx run`` and ``pipx exec`` pass to the application. pipx
+tightens a log directory that an older release left with a wider mode; one owned by another account keeps its mode.
+
+pipx keeps the logs of the last 10 commands, counting the one that is running, and separately the last 10 error logs.
+Set ``PIPX_MAX_LOGS`` to change both limits. ``0`` acts like ``1``: the latest command's log stays, because a failing
+command points you at its error log. pipx never deletes the logs of a command that is still running in another pipx
+process, so concurrent commands can briefly leave more logs than the limit.
+
+****************************
+ Lazy imports on Python 3.15
+****************************
+
+On Python 3.15 pipx makes every import in its process lazy (:pep:`810`) to start faster. A missing or broken dependency
+then fails where pipx first uses it, with ``lazy import of 'X' raised an exception during resolution``, instead of at
+startup. To load modules eagerly, set ``PYTHON_LAZY_IMPORTS=normal`` or run ``python -X lazy_imports=normal -m pipx``;
+pipx keeps a mode you set either way.
 
 .. _sudo-pipx-not-found:
 
@@ -185,11 +236,32 @@ found". Use the full path:
 To avoid this, install pipx through your distribution's package manager (``apt install pipx``, ``dnf install pipx``) or
 system-wide with ``sudo pip install pipx`` (without ``--user``).
 
+*************************************
+ A suffixed app runs under a new name
+*************************************
+
+pipx 1.17.14 and earlier put ``--suffix`` before the last dot of an app name, so ``pipx install pip --suffix=_old``
+exposed ``pip3_old.12``. Later releases put it at the end, ``pip3.12_old``; on Windows it still goes before a file
+extension such as ``.exe`` or ``.py``, so the file keeps opening. After you upgrade pipx, an app keeps its old name and
+``pipx list`` shows it under that name. The next ``pipx upgrade``, ``reinstall``, ``inject``, or ``expose`` of the
+environment renames it and logs ``Renamed pip3_old.12 to pip3.12_old``. Update scripts and aliases that call the old
+name.
+
+******************************************
+ ``Cannot create ...: permission denied``
+******************************************
+
+pipx creates its home, binary, and manual page directories before any command that may write to them. When the current
+user cannot create one, pipx exits with this error and names the directory. With ``--global`` the defaults sit under
+``/opt/pipx`` and ``/usr/local``, so run the command with ``sudo``. Otherwise, or to keep the installation out of
+system directories, point ``PIPX_HOME``, ``PIPX_BIN_DIR``, and ``PIPX_MAN_DIR`` (or their ``PIPX_GLOBAL_*``
+counterparts) at directories you can write; see :doc:`configure-paths`.
+
 *************************
  Debian and Ubuntu issues
 *************************
 
-On Debian, Ubuntu, and derivatives, make sure these packages are installed; Debian systems do not add them by default:
+On Debian, Ubuntu, and derivatives, install these packages, which Debian systems do not add by default:
 
 .. code-block:: console
 
